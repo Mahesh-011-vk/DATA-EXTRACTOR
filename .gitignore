@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!.env.macos.example
 
 # Python
 __pycache__/
@@ -23,7 +24,9 @@ dist/
 ._*
 .Spotlight-V100
 .Trashes
+backend/data/private_storage/
 backend/data/uploads/
 backend/data/*.log
+data/
 *.log
 .vercel/

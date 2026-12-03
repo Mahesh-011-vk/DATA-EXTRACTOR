@@ -1,11 +1,6 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import mammoth from 'mammoth';
-import { createWorker } from 'tesseract.js';
+import { sanitizeSafeHttpUrl } from './utils/url';
 
-// Configure PDF.js worker to use the local public worker file
-if (typeof window !== 'undefined') {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
-}
+export { sanitizeSafeHttpUrl };
 
 export type ExtractedFields = {
   filename: string;
@@ -15,6 +10,9 @@ export type ExtractedFields = {
   dates: string[];
   currency_values: string[];
   possible_headings: string[];
+  identifiers?: string[];
+  names?: string[];
+  addresses?: string[];
   line_count: number;
   word_count: number;
   preview: string;
@@ -29,7 +27,7 @@ export type ParseResult = {
 
 /**
  * Parses raw document bytes using client-side parsers:
- * - PDF: Mozilla PDF.js (extracts text streams & hyperlink annotations)
+ * - PDF: Mozilla PDF.js (extracts text streams & validated http/https hyperlink annotations)
  * - DOCX: Mammoth
  * - Images: Tesseract.js OCR
  * - CSV/TXT: Native text stream
@@ -40,6 +38,10 @@ export async function parseDocument(file: File): Promise<ParseResult> {
   // 1. PDF Parser
   if (ext === '.pdf') {
     try {
+      const pdfjsLib = await import('pdfjs-dist');
+      if (typeof window !== 'undefined') {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.mjs';
+      }
       const arrayBuffer = await file.arrayBuffer();
       const loadingTask = pdfjsLib.getDocument({
         data: new Uint8Array(arrayBuffer),
@@ -52,12 +54,15 @@ export async function parseDocument(file: File): Promise<ParseResult> {
       for (let i = 1; i <= pdf.numPages; i++) {
         const page = await pdf.getPage(i);
 
-        // Extract embedded hyperlink annotations
+        // Extract embedded hyperlink annotations only if they use http(s) schemes
         try {
           const annotations = await page.getAnnotations();
           for (const annot of annotations) {
             if (annot.url && typeof annot.url === 'string') {
-              extractedUrls.push(annot.url);
+              const safeUrl = sanitizeSafeHttpUrl(annot.url);
+              if (safeUrl) {
+                extractedUrls.push(safeUrl);
+              }
             }
           }
         } catch {
@@ -87,13 +92,14 @@ export async function parseDocument(file: File): Promise<ParseResult> {
         };
       }
     } catch (pdfErr) {
-      console.warn('PDF.js failed, attempting fallback:', pdfErr);
+      console.warn('PDF.js failed:', pdfErr);
     }
   }
 
   // 2. Word (DOCX) Parser
   if (ext === '.docx') {
     try {
+      const mammoth = (await import('mammoth')).default;
       const arrayBuffer = await file.arrayBuffer();
       const mammothResult = await mammoth.extractRawText({ arrayBuffer });
       if (mammothResult.value && mammothResult.value.trim()) {
@@ -111,6 +117,7 @@ export async function parseDocument(file: File): Promise<ParseResult> {
   // 3. Image OCR (PNG, JPG, WEBP, TIFF)
   if (['.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff'].includes(ext)) {
     try {
+      const { createWorker } = await import('tesseract.js');
       const worker = await createWorker('eng');
       const ret = await worker.recognize(file);
       await worker.terminate();
@@ -127,9 +134,8 @@ export async function parseDocument(file: File): Promise<ParseResult> {
   }
 
   // 4. Plain Text, CSV, TSV
-  try {
+  if (['.txt', '.csv', '.tsv'].includes(ext)) {
     const raw = await file.text();
-    // Simple check: make sure it's not a binary file mistakenly read as text
     if (!raw.includes('\u0000') && !raw.startsWith('%PDF')) {
       return {
         text: raw.trim(),
@@ -137,15 +143,9 @@ export async function parseDocument(file: File): Promise<ParseResult> {
         extractedUrls: [],
       };
     }
-  } catch (textErr) {
-    console.warn('Text reading error:', textErr);
   }
 
-  return {
-    text: `Extracted content for ${file.name}`,
-    method: 'Heuristic Parser',
-    extractedUrls: [],
-  };
+  throw new Error(`Unable to parse ${file.name} in browser.`);
 }
 
 /**
@@ -212,19 +212,23 @@ export function extractStructuredFields(
 
   for (let u of rawUrls) {
     u = u.trim().replace(/[.,;!?)]+$/, '');
+    const safeUrl = sanitizeSafeHttpUrl(u);
+    if (!safeUrl) {
+      continue;
+    }
     // Ignore internal XML schemas or binary metadata URLs
     if (
-      u.includes('w3.org') ||
-      u.includes('c2pa.ssl.com') ||
-      u.includes('iptc.org') ||
-      u.includes('ns.adobe.com') ||
-      u.includes('schema.org') ||
-      u.includes('openxmlformats.org') ||
-      u.includes('purl.org')
+      safeUrl.includes('w3.org') ||
+      safeUrl.includes('c2pa.ssl.com') ||
+      safeUrl.includes('iptc.org') ||
+      safeUrl.includes('ns.adobe.com') ||
+      safeUrl.includes('schema.org') ||
+      safeUrl.includes('openxmlformats.org') ||
+      safeUrl.includes('purl.org')
     ) {
       continue;
     }
-    validUrls.add(u);
+    validUrls.add(safeUrl);
   }
 
   // Also extract profile links like github.com/username or linkedin.com/in/username
@@ -294,6 +298,27 @@ export function extractStructuredFields(
   const dates = Array.from(new Set(rawDates)).slice(0, 20);
 
   const previewLines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  const identifiers = Array.from(
+    new Set(text.match(/\b[A-Z]{2,6}-\d{2,6}(?:-[A-Z0-9]{1,8})?\b/g) || [])
+  ).slice(0, 40);
+  const nameMatches = Array.from(
+    text.matchAll(
+      /(?:Authorized Representative|Client Signatory|Prepared By|Signed By|Attention|Attn|Account Owner|Primary Contact)[ \t]*:[ \t]*([A-Z][a-zA-Z.'-]+(?:[ \t]+[A-Z][a-zA-Z.'-]+){1,3})/g
+    ),
+    (m) => m[1].trim()
+  );
+  const names = Array.from(new Set(nameMatches)).slice(0, 30);
+  const addresses = Array.from(
+    new Set(
+      previewLines.filter(
+        (l) =>
+          l.length >= 10 &&
+          l.length <= 140 &&
+          (/^(?:Address|Location|Office)\s*:\s*\S+/i.test(l) ||
+            /\b\d{1,5}\s+[A-Z0-9][a-zA-Z0-9.\s]{2,40}\s(?:Street|St\.?|Avenue|Ave\.?|Road|Rd\.?|Boulevard|Blvd\.?|Drive|Dr\.?|Lane|Ln\.?|Suite|Ste\.?|Floor|Parkway)\b/i.test(l))
+      )
+    )
+  ).slice(0, 20);
 
   return {
     filename,
@@ -303,6 +328,9 @@ export function extractStructuredFields(
     dates,
     currency_values,
     possible_headings,
+    identifiers,
+    names,
+    addresses,
     line_count: text.split('\n').length,
     word_count: (text.match(/\b\w+\b/g) || []).length,
     preview: previewLines.slice(0, 8).join('\n').slice(0, 1200),

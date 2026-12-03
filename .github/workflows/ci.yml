@@ -1,0 +1,65 @@
+name: Stage 1 CI Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: extractor
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: data_extractor
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U extractor -d data_extractor"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Set up Python 3.12 and install locked dependencies
+        working-directory: backend
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip sync --python .venv/bin/python requirements-dev.lock
+      - name: Run Alembic migrations and Stage 1 pytest suite
+        working-directory: backend
+        env:
+          TEST_DATABASE_URL: postgresql+psycopg://extractor:ci_postgres_password@127.0.0.1:5432/data_extractor
+          TEST_REDIS_URL: redis://127.0.0.1:6379/0
+        run: .venv/bin/pytest -v -rs
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.node-version
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install, typecheck, test, and build frontend
+        working-directory: frontend
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm test
+          npm run build

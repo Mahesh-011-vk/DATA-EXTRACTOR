@@ -1,2 +1,6 @@
-pandasai>=3.0.0,<4.0.0
-pandasai-litellm>=0.1.0
+# Host-side PandasAI / LiteLLM arbitrary Python execution has been removed for security (Decision 6).
+# Safe deterministic Pandas + constrained read-only DuckDB + sqlglot AST validation
+# are included directly in requirements.txt.
+duckdb>=1.1,<2.0
+sqlglot>=25.0,<31.0
+pandas>=2.2,<3.0

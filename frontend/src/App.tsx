@@ -1,1375 +1,739 @@
-import { ChangeEvent, DragEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useId, useRef, useState } from 'react';
 import {
-  Activity, ArrowDownToLine, Bookmark, BookmarkCheck, Check,
-  Clock3, Copy, Database, DollarSign, Download, ExternalLink,
-  FileImage, FileSpreadsheet, FileText, Files, FolderArchive,
-  Globe, Hash, Heading, LoaderCircle, Mail, Phone, Plus,
-  Search, Trash2, UploadCloud, X, Eye,
+  Activity,
+  BookOpen,
+  Check,
+  Database,
+  FileSpreadsheet,
+  FolderOpen,
+  LayoutDashboard,
+  LoaderCircle,
+  Lock,
+  LogOut,
+  Menu,
+  MessageSquare,
+  Search,
+  Settings,
+  ShieldAlert,
+  UploadCloud,
+  X,
 } from 'lucide-react';
-import { parseDocument, extractStructuredFields } from './documentParser';
+import {
+  ApiError,
+  ConversationSummary,
+  DepartmentRecord,
+  DocumentRecord,
+  DocumentStats,
+  SystemReadiness,
+  UserProfile,
+  checkApiHealth,
+  fetchCurrentUser,
+  fetchDocumentDetail,
+  fetchDocumentStats,
+  fetchSystemReadiness,
+  listAccessibleDocuments,
+  listConversations,
+  listDepartments,
+  loginWithPassword,
+  logoutSession,
+  setUnauthorizedHandler,
+  updateUserPreferences,
+  uploadEnterpriseDocument,
+} from './api/client';
+import {
+  HealthLabel,
+  NavSection,
+  deriveSystemHealth,
+  formatRoleLabel,
+  isAdminRole,
+} from './constants/productCopy';
+import { AdminConsole } from './components/AdminConsole';
+import { AskAiWorkspace } from './components/AskAiWorkspace';
+import { DashboardHome } from './components/DashboardHome';
+import { DocumentLibrary } from './components/DocumentLibrary';
+import { DocumentPreviewDialog } from './components/EnterpriseUi';
+import { ExtractedDataView } from './components/ExtractedDataView';
+import { FindDocuments } from './components/FindDocuments';
+import { HelpCenter, OnboardingTourDialog } from './components/HelpCenter';
+import { UploadPanelModal } from './components/UploadPanelModal';
 
-type ExtractedFields = {
-  filename: string;
-  emails: string[];
-  phone_numbers: string[];
-  urls: string[];
-  dates: string[];
-  currency_values: string[];
-  possible_headings: string[];
-  line_count: number;
-  word_count: number;
-  preview: string;
-  note: string;
+const NAV_TITLES: Record<NavSection, string> = {
+  dashboard: 'Dashboard',
+  documents: 'My Documents',
+  search: 'Find Documents',
+  chat: 'Ask AI',
+  extracted: 'Extracted Data',
+  admin: 'Administration',
+  help: 'Help & Getting Started',
 };
 
-type Result = {
-  id: string;
-  filename: string;
-  file_type: string;
-  size_bytes: number;
-  extraction_method: string;
-  extracted_at: string;
-  text: string;
-  truncated: boolean;
-  fields: ExtractedFields;
-};
-
-type StoredDocument = Result & {
-  savedAt: string;
-};
-
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000';
-const MAX_BYTES = 20 * 1024 * 1024;
-const ACCEPT = '.pdf,.docx,.txt,.csv,.xlsx,.png,.jpg,.jpeg,.webp,.tif,.tiff';
-const STORAGE_KEY = 'data_extractor_saved_extractions';
-
-function formatBytes(bytes: number) {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatDate(value: string) {
-  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-}
-
-function IconForFile({ name }: { name: string }) {
-  const ext = name.split('.').pop()?.toLowerCase();
-  if (['png', 'jpg', 'jpeg', 'webp', 'tif', 'tiff'].includes(ext || '')) return <FileImage size={15} />;
-  if (['csv', 'xlsx'].includes(ext || '')) return <FileSpreadsheet size={15} />;
-  return <FileText size={15} />;
+function healthBadgeTone(status: HealthLabel): string {
+  switch (status) {
+    case 'Operational':
+      return 'online';
+    case 'Degraded':
+    case 'Not configured':
+      return 'degraded';
+    default:
+      return 'offline';
+  }
 }
 
 export default function App() {
-  const inputRef = useRef<HTMLInputElement>(null);
-  const [file, setFile] = useState<File | null>(null);
-  const [result, setResult] = useState<Result | null>(null);
-  const [savedDocs, setSavedDocs] = useState<StoredDocument[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const [error, setError] = useState('');
-  const [activeNav, setActiveNav] = useState<'overview' | 'fields' | 'text' | 'storage'>('overview');
-  const [health, setHealth] = useState<'checking' | 'online' | 'offline'>('checking');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [saveToast, setSaveToast] = useState(false);
+  const emailInputId = useId();
+  const passwordInputId = useId();
+  const statusPopoverId = useId();
+  const statusRef = useRef<HTMLDivElement>(null);
 
-  // Load saved documents from LocalStorage on mount
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          setSavedDocs(parsed);
-          // If no active result, auto-load the most recently saved document
-          if (parsed.length > 0) {
-            setResult(parsed[0]);
-          }
+  const [liveOnline, setLiveOnline] = useState(false);
+  const [readiness, setReadiness] = useState<SystemReadiness | null>(null);
+  const [healthChecked, setHealthChecked] = useState(false);
+  const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
+
+  const [authStatus, setAuthStatus] = useState<'checking' | 'authenticated' | 'unauthenticated'>('checking');
+  const [user, setUser] = useState<UserProfile | null>(null);
+
+  // Sign-in form state
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState('');
+
+  // Shared workspace state backed by PostgreSQL APIs
+  const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [stats, setStats] = useState<DocumentStats | null>(null);
+  const [documents, setDocuments] = useState<DocumentRecord[]>([]);
+  const [selectedDoc, setSelectedDoc] = useState<DocumentRecord | null>(null);
+  const [departments, setDepartments] = useState<DepartmentRecord[]>([]);
+  const [conversations, setConversations] = useState<ConversationSummary[]>([]);
+  const [libraryRefreshSignal, setLibraryRefreshSignal] = useState(0);
+
+  // Contextual dialogs & deep-link state
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewDoc, setPreviewDoc] = useState<DocumentRecord | null>(null);
+  const [targetConversationId, setTargetConversationId] = useState<string | null>(null);
+  const [targetChatScopeDocId, setTargetChatScopeDocId] = useState<string | null>(null);
+  const [toastMessage, setToastMessage] = useState('');
+  const [workspaceError, setWorkspaceError] = useState('');
+
+  const showToast = useCallback((msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => {
+      setToastMessage((curr) => (curr === msg ? '' : curr));
+    }, 3200);
+  }, []);
+
+  const refreshSystemHealth = useCallback(async () => {
+    const [ok, rdy] = await Promise.all([checkApiHealth(), fetchSystemReadiness()]);
+    setLiveOnline(ok);
+    setReadiness(rdy);
+    setHealthChecked(true);
+  }, []);
+
+  const loadWorkspaceData = useCallback(async (preferDocId?: string) => {
+    const [docsRes, statsRes, convsRes, deptsRes] = await Promise.allSettled([
+      listAccessibleDocuments({ limit: 50 }),
+      fetchDocumentStats(),
+      listConversations(),
+      listDepartments(),
+    ]);
+
+    if (docsRes.status === 'fulfilled') {
+      const list = docsRes.value.items;
+      setDocuments(list);
+      const targetId = preferDocId || list[0]?.id;
+      if (targetId) {
+        try {
+          const detail = await fetchDocumentDetail(targetId);
+          setSelectedDoc(detail);
+        } catch {
+          setSelectedDoc(null);
         }
-      }
-    } catch (err) {
-      console.error('Failed to parse saved documents from storage', err);
-    }
-  }, []);
-
-  // Save documents to LocalStorage whenever savedDocs changes
-  const persistDocs = (docs: StoredDocument[]) => {
-    setSavedDocs(docs);
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(docs));
-    } catch (err) {
-      console.error('Failed to save to storage', err);
-    }
-  };
-
-  useEffect(() => {
-    fetch(`${API_BASE}/api/health`)
-      .then((response) => {
-        if (!response.ok) throw new Error('API unavailable');
-        return response.json();
-      })
-      .then(() => setHealth('online'))
-      .catch(() => setHealth('offline'));
-  }, []);
-
-  const chooseFile = useCallback((picked: File | null) => {
-    setError('');
-    if (!picked) return;
-    const ext = `.${picked.name.split('.').pop()?.toLowerCase()}`;
-    if (!ACCEPT.split(',').includes(ext)) {
-      setError('Unsupported file type. Choose PDF, DOCX, TXT, CSV, XLSX, PNG, or JPG.');
-      return;
-    }
-    if (picked.size > MAX_BYTES) {
-      setError('File exceeds 20 MB limit.');
-      return;
-    }
-    setFile(picked);
-  }, []);
-
-  const onInputChange = (event: ChangeEvent<HTMLInputElement>) => {
-    chooseFile(event.target.files?.[0] ?? null);
-    event.target.value = '';
-  };
-
-  const onDrop = (event: DragEvent<HTMLDivElement>) => {
-    event.preventDefault();
-    setDragging(false);
-    chooseFile(event.dataTransfer.files?.[0] ?? null);
-  };
-
-  const extractClientSide = async (targetFile: File): Promise<Result> => {
-    const { text, method, extractedUrls } = await parseDocument(targetFile);
-    const fields = extractStructuredFields(text, targetFile.name, extractedUrls);
-
-    return {
-      id: String(Date.now()),
-      filename: targetFile.name,
-      file_type: targetFile.name.split('.').pop()?.toUpperCase() || 'FILE',
-      size_bytes: targetFile.size,
-      extraction_method: method || 'Client Parser (Vercel Web)',
-      extracted_at: new Date().toISOString(),
-      text: text.slice(0, 200000),
-      truncated: text.length > 200000,
-      fields,
-    };
-  };
-
-  const extract = async (fileToExtract?: File) => {
-    const targetFile = fileToExtract || file;
-    if (!targetFile) return;
-    setBusy(true);
-    setError('');
-    try {
-      let newResult: Result;
-      try {
-        const body = new FormData();
-        body.append('file', targetFile);
-        const response = await fetch(`${API_BASE}/api/extract`, { method: 'POST', body });
-        if (response.ok) {
-          const payload = await response.json();
-          newResult = payload as Result;
-        } else {
-          newResult = await extractClientSide(targetFile);
-        }
-      } catch {
-        // Fallback to client-side extraction if backend API is not hosted or unreachable
-        newResult = await extractClientSide(targetFile);
-      }
-
-      setResult(newResult);
-
-      // Auto-store extracted document into storage history
-      const storedItem: StoredDocument = {
-        ...newResult,
-        savedAt: new Date().toISOString(),
-      };
-      const updated = [
-        storedItem,
-        ...savedDocs.filter((d) => d.id !== newResult.id && d.filename !== newResult.filename),
-      ].slice(0, 20);
-      persistDocs(updated);
-      setSaveToast(true);
-      setTimeout(() => setSaveToast(false), 2500);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Extraction error.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const loadSampleFile = async (name: string, path: string) => {
-    try {
-      setBusy(true);
-      setError('');
-      const res = await fetch(path);
-      const blob = await res.blob();
-      const sample = new File([blob], name, { type: blob.type || 'text/plain' });
-      setFile(sample);
-      await extract(sample);
-    } catch {
-      setError('Could not load sample file.');
-      setBusy(false);
-    }
-  };
-
-  // Explicit Save Document action
-  const saveCurrentDocument = () => {
-    if (!result) return;
-    const exists = savedDocs.some((d) => d.id === result.id || d.filename === result.filename);
-    if (!exists) {
-      const storedItem: StoredDocument = {
-        ...result,
-        savedAt: new Date().toISOString(),
-      };
-      persistDocs([storedItem, ...savedDocs]);
-    }
-    setSaveToast(true);
-    setTimeout(() => setSaveToast(false), 2500);
-  };
-
-  const deleteSavedDoc = (id: string, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const updated = savedDocs.filter((d) => d.id !== id);
-    persistDocs(updated);
-    if (result?.id === id) {
-      setResult(updated[0] || null);
-    }
-  };
-
-  const clearAllSavedDocs = () => {
-    if (confirm('Clear all saved extractions from local storage?')) {
-      persistDocs([]);
-      setResult(null);
-      setFile(null);
-    }
-  };
-
-  const download = (format: 'json' | 'csv') => {
-    if (!result) return;
-    try {
-      let blob: Blob;
-      if (format === 'json') {
-        const content = JSON.stringify(result, null, 2);
-        blob = new Blob([content], { type: 'application/json' });
       } else {
-        const rows = [
-          'field,value',
-          `filename,"${result.filename}"`,
-          `file_type,"${result.file_type}"`,
-          `extraction_method,"${result.extraction_method}"`,
-          `word_count,${result.fields.word_count}`,
-          `line_count,${result.fields.line_count}`,
-          `emails,"${result.fields.emails.join('; ')}"`,
-          `phone_numbers,"${result.fields.phone_numbers.join('; ')}"`,
-          `currency_values,"${result.fields.currency_values.join('; ')}"`,
-          `dates,"${result.fields.dates.join('; ')}"`,
-          `urls,"${result.fields.urls.join('; ')}"`,
-          `possible_headings,"${result.fields.possible_headings.join('; ')}"`,
-        ];
-        blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8' });
+        setSelectedDoc(null);
       }
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = format === 'json' ? `${result.filename}-data.json` : `${result.filename}-fields.csv`;
-      anchor.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      setError('Could not export data.');
     }
-  };
-
-  const downloadText = () => {
-    if (!result) return;
-    const blob = new Blob([result.text], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = `${result.filename.replace(/\.[^/.]+$/, '')}-extracted.txt`;
-    anchor.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const copyToClipboard = async (text: string, id: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1800);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-      setCopiedId(id);
-      setTimeout(() => setCopiedId(null), 1800);
+    if (statsRes.status === 'fulfilled') {
+      setStats(statsRes.value);
     }
-  };
-
-  const isCurrentSaved = useMemo(() => {
-    if (!result) return false;
-    return savedDocs.some((d) => d.id === result.id || d.filename === result.filename);
-  }, [result, savedDocs]);
-
-  const totalFieldsCount = useMemo(() => {
-    if (!result) return 0;
-    return (
-      result.fields.emails.length +
-      result.fields.phone_numbers.length +
-      result.fields.urls.length +
-      result.fields.dates.length +
-      result.fields.currency_values.length +
-      result.fields.possible_headings.length
-    );
-  }, [result]);
-
-  const filteredFields = useMemo(() => {
-    if (!result) return null;
-    const q = searchQuery.toLowerCase().trim();
-    if (!q) {
-      return {
-        emails: result.fields.emails,
-        phone_numbers: result.fields.phone_numbers,
-        dates: result.fields.dates,
-        currency_values: result.fields.currency_values,
-        urls: result.fields.urls,
-        possible_headings: result.fields.possible_headings,
-      };
+    if (convsRes.status === 'fulfilled') {
+      setConversations(convsRes.value);
     }
-    return {
-      emails: result.fields.emails.filter((item) => item.toLowerCase().includes(q)),
-      phone_numbers: result.fields.phone_numbers.filter((item) => item.toLowerCase().includes(q)),
-      dates: result.fields.dates.filter((item) => item.toLowerCase().includes(q)),
-      currency_values: result.fields.currency_values.filter((item) => item.toLowerCase().includes(q)),
-      urls: result.fields.urls.filter((item) => item.toLowerCase().includes(q)),
-      possible_headings: result.fields.possible_headings.filter((item) => item.toLowerCase().includes(q)),
+    if (deptsRes.status === 'fulfilled') {
+      setDepartments(deptsRes.value);
+    }
+  }, []);
+
+  const handleForcedUnauthenticated = useCallback(() => {
+    setUser(null);
+    setAuthStatus('unauthenticated');
+    setDocuments([]);
+    setSelectedDoc(null);
+    setStats(null);
+    setConversations([]);
+    setAuthError('Your session expired. Sign in again to continue.');
+  }, []);
+
+  useEffect(() => {
+    setUnauthorizedHandler(handleForcedUnauthenticated);
+    return () => setUnauthorizedHandler(null);
+  }, [handleForcedUnauthenticated]);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      await refreshSystemHealth();
+      try {
+        const me = await fetchCurrentUser();
+        if (!active) return;
+        setUser(me);
+        setAuthStatus('authenticated');
+        await loadWorkspaceData();
+      } catch {
+        if (!active) return;
+        setUser(null);
+        setAuthStatus('unauthenticated');
+      }
+    })();
+    return () => {
+      active = false;
     };
-  }, [result, searchQuery]);
+  }, [loadWorkspaceData, refreshSystemHealth]);
+
+  useEffect(() => {
+    if (authStatus !== 'authenticated') {
+      document.title = 'Sign In | extract.ai';
+      return;
+    }
+    document.title = `${NAV_TITLES[activeNav]} | extract.ai`;
+  }, [authStatus, activeNav]);
+
+  useEffect(() => {
+    if (!statusPopoverOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (statusRef.current && !statusRef.current.contains(e.target as Node)) {
+        setStatusPopoverOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setStatusPopoverOpen(false);
+    };
+    document.addEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onEsc);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onEsc);
+    };
+  }, [statusPopoverOpen]);
+
+  const handleLogin = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const session = await loginWithPassword(email.trim(), password);
+      setPassword('');
+      setUser(session.user);
+      setAuthStatus('authenticated');
+      setActiveNav('dashboard');
+      await refreshSystemHealth();
+      await loadWorkspaceData();
+    } catch (err) {
+      setAuthError(err instanceof ApiError ? err.message : 'Unable to reach authentication server.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await logoutSession();
+    setUser(null);
+    setAuthStatus('unauthenticated');
+    setDocuments([]);
+    setSelectedDoc(null);
+    setStats(null);
+    setConversations([]);
+    setWorkspaceError('');
+  };
+
+  const openDocumentPreview = async (docId: string) => {
+    setPreviewOpen(true);
+    setPreviewLoading(true);
+    setWorkspaceError('');
+    try {
+      const detail = await fetchDocumentDetail(docId);
+      setPreviewDoc(detail);
+      setSelectedDoc(detail);
+    } catch (err) {
+      setPreviewOpen(false);
+      setWorkspaceError(err instanceof ApiError ? err.message : 'Unable to open document preview.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const selectDocForExtractedData = async (docId: string) => {
+    setWorkspaceError('');
+    try {
+      const detail = await fetchDocumentDetail(docId);
+      setSelectedDoc(detail);
+    } catch (err) {
+      setWorkspaceError(err instanceof ApiError ? err.message : 'Unable to load document details.');
+    }
+  };
+
+  const handleSampleLoad = async (name: string, path: string) => {
+    setWorkspaceError('');
+    try {
+      const res = await fetch(path);
+      if (!res.ok) throw new Error('Sample file not available.');
+      const blob = await res.blob();
+      const sampleFile = new File([blob], name, { type: blob.type || 'text/plain' });
+      const uploaded = await uploadEnterpriseDocument(sampleFile, 'department', { category: 'Samples' });
+      await loadWorkspaceData(uploaded.id);
+      setLibraryRefreshSignal((n) => n + 1);
+      showToast(`${uploaded.original_filename} uploaded, scanned, and persisted.`);
+    } catch (err) {
+      setWorkspaceError(err instanceof ApiError ? err.message : 'Could not load sample file.');
+    }
+  };
+
+  const completeOnboarding = async () => {
+    try {
+      const updated = await updateUserPreferences({ onboarding_completed: true });
+      setUser((prev) => (prev ? { ...prev, preferences: updated.preferences } : prev));
+      showToast('Getting started preference saved.');
+    } catch {
+      // Keep UI responsive even if preference save fails
+    }
+  };
+
+  const healthSummary = deriveSystemHealth(readiness, liveOnline);
+  const statusPillClass = !healthChecked ? 'checking' : healthBadgeTone(healthSummary.overall);
+  const statusPillText = !healthChecked ? 'Checking services' : healthSummary.headline;
+
+  if (authStatus === 'checking') {
+    return (
+      <main className="auth-canvas-shell" aria-live="polite">
+        <div className="brand-section" style={{ padding: 0 }}>
+          <div className="brand-logo-mark">
+            <span>E</span>
+          </div>
+          <span className="brand-text">extract.ai</span>
+        </div>
+        <p className="muted-caption">Verifying secure enterprise session…</p>
+      </main>
+    );
+  }
+
+  if (authStatus === 'unauthenticated') {
+    return (
+      <main className="auth-canvas-shell">
+        <div className="auth-top-row">
+          <div className="brand-section" style={{ padding: 0 }}>
+            <div className="brand-logo-mark">
+              <span>E</span>
+            </div>
+            <span className="brand-text">extract.ai</span>
+          </div>
+          <div className="status-capsule-white" title="Server status">
+            <span className={`status-dot ${liveOnline ? 'online' : !healthChecked ? 'checking' : 'offline'}`} />
+            <span>{liveOnline ? 'API Online' : !healthChecked ? 'Checking' : 'API Offline'}</span>
+          </div>
+        </div>
+
+        <div>
+          <h1 className="dashboard-heading" style={{ fontSize: '24px' }}>
+            Enterprise Sign In
+          </h1>
+          <p className="auth-subtitle">
+            Sign in with your organization email to upload documents, search records, and ask AI grounded questions.
+          </p>
+        </div>
+
+        {authError && (
+          <div className="error-banner" role="alert">
+            <ShieldAlert size={15} aria-hidden="true" />
+            <span>{authError}</span>
+          </div>
+        )}
+
+        <form className="auth-form" onSubmit={handleLogin} aria-label="Enterprise sign in">
+          <div className="auth-field">
+            <label htmlFor={emailInputId}>Work Email</label>
+            <input
+              id={emailInputId}
+              name="email"
+              type="email"
+              className="auth-input"
+              autoComplete="username"
+              spellCheck={false}
+              enterKeyHint="next"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              required
+            />
+          </div>
+
+          <div className="auth-field">
+            <label htmlFor={passwordInputId}>Password</label>
+            <div className="auth-input-row">
+              <input
+                id={passwordInputId}
+                name="password"
+                type={showPassword ? 'text' : 'password'}
+                className="auth-input"
+                style={{ paddingRight: '72px' }}
+                autoComplete="current-password"
+                enterKeyHint="done"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                required
+              />
+              <button
+                type="button"
+                className="auth-toggle-btn"
+                aria-pressed={showPassword}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword((prev) => !prev)}
+              >
+                {showPassword ? 'Hide' : 'Show'}
+              </button>
+            </div>
+          </div>
+
+          <button type="submit" className="auth-submit-btn" disabled={authBusy}>
+            {authBusy ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Lock size={15} aria-hidden="true" />}
+            <span>{authBusy ? 'Signing In…' : 'Sign In'}</span>
+          </button>
+        </form>
+      </main>
+    );
+  }
+
+  const navItems: { id: NavSection; label: string; icon: React.ReactNode; badge?: string | number; supportingStart?: boolean }[] = [
+    { id: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard size={17} aria-hidden="true" /> },
+    {
+      id: 'documents',
+      label: 'My Documents',
+      icon: <FolderOpen size={17} aria-hidden="true" />,
+      badge: stats?.total_accessible ?? (documents.length > 0 ? documents.length : undefined),
+    },
+    { id: 'search', label: 'Find Documents', icon: <Search size={17} aria-hidden="true" /> },
+    { id: 'chat', label: 'Ask AI', icon: <MessageSquare size={17} aria-hidden="true" /> },
+    { id: 'extracted', label: 'Extracted Data', icon: <FileSpreadsheet size={17} aria-hidden="true" />, supportingStart: true },
+    ...(isAdminRole(user?.role)
+      ? [{ id: 'admin' as NavSection, label: 'Administration', icon: <Settings size={17} aria-hidden="true" /> }]
+      : []),
+    { id: 'help', label: 'Help & Getting Started', icon: <BookOpen size={17} aria-hidden="true" /> },
+  ];
+
+  const navigateTo = (section: NavSection) => {
+    setActiveNav(section);
+    setMobileMenuOpen(false);
+    setWorkspaceError('');
+  };
 
   return (
     <>
-      <div className="ambient-bg-layer" />
+      <a href="#main-content" className="skip-link">
+        Skip to main content
+      </a>
 
-      <main className="glass-dashboard-canvas">
-        {/* Left Floating Sidebar */}
-        <aside className="glass-sidebar">
+      <div className="enterprise-shell">
+        <aside className={`enterprise-sidebar ${mobileMenuOpen ? 'mobile-open' : ''}`}>
           <div>
-            <div className="brand-section">
-              <div className="brand-logo-mark">
-                <span style={{ fontWeight: 900, fontSize: '15px' }}>E</span>
+            <div className="sidebar-brand-row">
+              <div className="brand-section" style={{ padding: '4px 6px' }}>
+                <div className="brand-logo-mark">
+                  <span>E</span>
+                </div>
+                <span className="brand-text">extract.ai</span>
               </div>
-              <span className="brand-text">extract.ai</span>
+              <button
+                type="button"
+                className="mobile-nav-toggle"
+                aria-expanded={mobileMenuOpen}
+                aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+                onClick={() => setMobileMenuOpen((v) => !v)}
+              >
+                {mobileMenuOpen ? <X size={18} aria-hidden="true" /> : <Menu size={18} aria-hidden="true" />}
+              </button>
             </div>
 
-            <nav className="sidebar-nav">
-              <button
-                className={`sidebar-btn ${activeNav === 'overview' ? 'active' : ''}`}
-                onClick={() => setActiveNav('overview')}
-              >
-                <Activity size={17} />
-                <span>Overview</span>
-              </button>
-
-              <button
-                className={`sidebar-btn ${activeNav === 'fields' ? 'active' : ''}`}
-                onClick={() => setActiveNav('fields')}
-              >
-                <FileSpreadsheet size={17} />
-                <span>Fields</span>
-                {result && totalFieldsCount > 0 && (
-                  <span className="sidebar-count-badge">{totalFieldsCount}</span>
-                )}
-              </button>
-
-              <button
-                className={`sidebar-btn ${activeNav === 'text' ? 'active' : ''}`}
-                onClick={() => setActiveNav('text')}
-              >
-                <Files size={17} />
-                <span>Text OCR</span>
-                {result && (
-                  <span className="sidebar-count-badge">{result.fields.word_count}w</span>
-                )}
-              </button>
-
-              <button
-                className={`sidebar-btn ${activeNav === 'storage' ? 'active' : ''}`}
-                onClick={() => setActiveNav('storage')}
-              >
-                <FolderArchive size={17} />
-                <span>Saved Files</span>
-                {savedDocs.length > 0 && (
-                  <span className="sidebar-count-badge">{savedDocs.length}</span>
-                )}
-              </button>
+            <nav className="sidebar-nav" aria-label="Workspace">
+              {navItems.map((item) => (
+                <div key={item.id}>
+                  {item.supportingStart && (
+                    <div className="sidebar-section-divider">
+                      <span>Supporting Tools</span>
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    className={`sidebar-btn ${activeNav === item.id ? 'active' : ''}`}
+                    aria-current={activeNav === item.id ? 'page' : undefined}
+                    onClick={() => navigateTo(item.id)}
+                  >
+                    {item.icon}
+                    <span>{item.label}</span>
+                    {item.badge !== undefined && <span className="sidebar-count-badge">{item.badge}</span>}
+                  </button>
+                </div>
+              ))}
             </nav>
           </div>
 
           <div className="sidebar-footer">
             <div className="storage-status-card">
               <strong>
-                <Database size={13} /> Stored Documents
+                <Database size={13} aria-hidden="true" /> {user?.full_name}
               </strong>
-              <small>{savedDocs.length} extractions in storage</small>
+              <small>{formatRoleLabel(user?.role)}</small>
+              <small>
+                {user?.organization_name || 'Organization'}
+                {user?.department_name ? ` · ${user.department_name}` : ''}
+              </small>
             </div>
+            <button type="button" className="sidebar-btn" onClick={handleLogout}>
+              <LogOut size={15} aria-hidden="true" />
+              <span>Sign Out</span>
+            </button>
           </div>
         </aside>
 
-        {/* Main Dashboard Section */}
-        <section className="main-dashboard">
-          {/* Top Bar */}
+        <main id="main-content" tabIndex={-1} className="main-dashboard">
           <header className="top-nav-bar">
             <div className="top-nav-title-group">
-              <h1 className="dashboard-heading">
-                {activeNav === 'overview' && 'Document Intelligence'}
-                {activeNav === 'fields' && 'Extracted Fields'}
-                {activeNav === 'text' && 'Extracted Text & OCR'}
-                {activeNav === 'storage' && 'Stored Documents'}
-              </h1>
-              <div className="dashboard-subheading">
-                {result ? (
-                  <>
-                    <strong style={{ color: '#000000' }}>{result.filename}</strong> ·{' '}
-                    <span>{result.file_type}</span> ·{' '}
-                    <span>{formatBytes(result.size_bytes)}</span> ·{' '}
-                    <span>{result.extraction_method}</span>
-                  </>
-                ) : file ? (
-                  <>
-                    <strong style={{ color: '#000000' }}>{file.name}</strong> ·{' '}
-                    <span>{formatBytes(file.size)}</span> · Ready to extract
-                  </>
-                ) : (
-                  <span>Upload a document to extract structured links, numbers, and sections</span>
-                )}
-              </div>
+              <h1 className="dashboard-heading">{NAV_TITLES[activeNav]}</h1>
             </div>
 
             <div className="top-nav-actions">
-              <button
-                className="action-capsule-black"
-                onClick={() => inputRef.current?.click()}
-                title="Select a document"
-              >
-                <Plus size={15} />
-                <span>Upload Document</span>
-              </button>
-
-              {result && (
+              {user?.role !== 'read_only_auditor' && (
                 <button
-                  className={`action-capsule-save ${isCurrentSaved ? 'saved' : ''}`}
-                  onClick={saveCurrentDocument}
-                  title="Store extraction to local history"
+                  type="button"
+                  className="action-capsule-black"
+                  onClick={() => setUploadOpen(true)}
                 >
-                  {isCurrentSaved ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
-                  <span>{isCurrentSaved ? 'Saved' : 'Save Extraction'}</span>
+                  <UploadCloud size={15} aria-hidden="true" />
+                  <span>Upload Documents</span>
                 </button>
               )}
 
-              <div className="status-capsule-white">
-                <span className="status-dot-green" />
-                <span>{health === 'online' ? 'API Online' : 'Connecting'}</span>
-              </div>
+              <div className="health-popover-wrap" ref={statusRef}>
+                <button
+                  type="button"
+                  className="status-capsule-white"
+                  aria-expanded={statusPopoverOpen}
+                  aria-controls={statusPopoverId}
+                  onClick={() => {
+                    void refreshSystemHealth();
+                    setStatusPopoverOpen((o) => !o);
+                  }}
+                >
+                  <span className={`status-dot ${statusPillClass}`} />
+                  <span>{statusPillText}</span>
+                </button>
 
-              <div className="search-capsule-white">
-                <div className="search-icon-black-dot">
-                  <Search size={13} />
-                </div>
-                <input
-                  type="text"
-                  placeholder="Search extracted fields..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
+                {statusPopoverOpen && (
+                  <div id={statusPopoverId} className="health-popover-panel" role="region" aria-label="Service health status">
+                    <div className="health-popover-head">
+                      <strong>Platform Service Health</strong>
+                      <Activity size={14} aria-hidden="true" />
+                    </div>
+                    <ul className="health-popover-list" role="list">
+                      {healthSummary.items.map((item) => (
+                        <li key={item.id} className="health-popover-row">
+                          <span>{item.label}</span>
+                          <span className={`ent-status-pill ent-tone-${
+                            item.status === 'Operational'
+                              ? 'success'
+                              : item.status === 'Degraded'
+                              ? 'warning'
+                              : item.status === 'Unavailable'
+                              ? 'danger'
+                              : 'neutral'
+                          }`}>
+                            {item.status}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    {isAdminRole(user?.role) && (
+                      <button
+                        type="button"
+                        className="dedicated-pill-btn primary"
+                        style={{ width: '100%', justifyContent: 'center' }}
+                        onClick={() => {
+                          setStatusPopoverOpen(false);
+                          navigateTo('admin');
+                        }}
+                      >
+                        Open System Health Console
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-
-              {result && (
-                <>
-                  <button
-                    className="action-capsule-save"
-                    onClick={() => download('csv')}
-                    title="Export CSV"
-                  >
-                    <Download size={13} />
-                    <span>CSV</span>
-                  </button>
-                  <button
-                    className="action-capsule-save"
-                    onClick={() => download('json')}
-                    title="Export JSON"
-                  >
-                    <Download size={13} />
-                    <span>JSON</span>
-                  </button>
-                </>
-              )}
             </div>
           </header>
 
-          <input ref={inputRef} type="file" accept={ACCEPT} onChange={onInputChange} hidden />
-
-          {error && (
-            <div
-              style={{
-                background: '#fff2f2',
-                border: '1px solid #ffd0d0',
-                color: '#d32f2f',
-                padding: '10px 16px',
-                borderRadius: '14px',
-                fontSize: '12px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <span>{error}</span>
-              <button onClick={() => setError('')} style={{ color: '#d32f2f' }}>
-                <X size={14} />
+          {workspaceError && (
+            <div className="error-banner" role="alert">
+              <span>{workspaceError}</span>
+              <button
+                type="button"
+                className="icon-clear-btn"
+                aria-label="Dismiss error"
+                onClick={() => setWorkspaceError('')}
+              >
+                <X size={14} aria-hidden="true" />
               </button>
             </div>
           )}
 
-          {saveToast && (
-            <div
-              style={{
-                background: '#000000',
-                color: '#ffffff',
-                padding: '8px 16px',
-                borderRadius: 'var(--radius-pill)',
-                fontSize: '11px',
-                fontWeight: 600,
-                alignSelf: 'flex-start',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                boxShadow: '0 4px 14px rgba(0,0,0,0.15)',
+          {toastMessage && (
+            <div className="success-banner" role="status">
+              <Check size={14} aria-hidden="true" />
+              <span>{toastMessage}</span>
+            </div>
+          )}
+
+          {activeNav === 'dashboard' && user && (
+            <DashboardHome
+              user={user}
+              stats={stats}
+              recentDocuments={documents}
+              conversations={conversations}
+              onNavigate={navigateTo}
+              onOpenUpload={() => setUploadOpen(true)}
+              onPreviewDocument={openDocumentPreview}
+              onOpenConversation={(convId) => {
+                setTargetConversationId(convId);
+                navigateTo('chat');
               }}
-            >
-              <Check size={14} color="#10b981" />
-              <span>Document stored in Saved History!</span>
-            </div>
+              onOpenTour={() => setTourOpen(true)}
+              onLoadSample={handleSampleLoad}
+            />
           )}
 
-          {/* VIEW: OVERVIEW DASHBOARD */}
-          {activeNav === 'overview' && (
-            <>
-              {/* Top Row Grid */}
-              <div className="dashboard-grid-top">
-                {/* 1. Document Source & Parser Pipeline */}
-                <div className="card-white pipeline-card">
-                  <div className="pipeline-header">
-                    <div className="source-status-badge">
-                      <IconForFile name={result ? result.filename : file ? file.name : 'doc'} />
-                      <span>{result ? result.filename : file ? file.name : 'Document Source'}</span>
-                    </div>
-                    <span style={{ fontSize: '11px', color: '#888e9f' }}>
-                      {result ? `Parsed via ${result.extraction_method}` : 'Ready for parsing'}
-                    </span>
-                  </div>
-
-                  <div className="real-pipeline-metrics">
-                    <div className="pipeline-metric-box">
-                      <span>Parsed Lines</span>
-                      <strong>{result ? result.fields.line_count.toLocaleString() : '0'}</strong>
-                    </div>
-                    <div className="pipeline-metric-box">
-                      <span>Word Count</span>
-                      <strong>{result ? result.fields.word_count.toLocaleString() : '0'}</strong>
-                    </div>
-                    <div className="pipeline-metric-box">
-                      <span>Entities</span>
-                      <strong>{totalFieldsCount}</strong>
-                    </div>
-                  </div>
-
-                  {/* Interactive Upload / Change File Strip */}
-                  <div
-                    className="mini-dropzone-strip"
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setDragging(true);
-                    }}
-                    onDragLeave={() => setDragging(false)}
-                    onDrop={onDrop}
-                    onClick={() => inputRef.current?.click()}
-                  >
-                    <div className="mini-dropzone-info">
-                      <div className="mini-dropzone-icon">
-                        {file ? <IconForFile name={file.name} /> : <UploadCloud size={17} />}
-                      </div>
-                      <div className="mini-dropzone-copy">
-                        <strong>
-                          {file ? file.name : result ? 'Drop another document or browse' : 'Drop a document here or browse'}
-                        </strong>
-                        <span>
-                          {file
-                            ? `${formatBytes(file.size)} · Click Extract below`
-                            : 'Supports PDF, Word (DOCX), Text, CSV, Excel & Images'}
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      className="mini-extract-btn"
-                      disabled={!file || busy}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        extract();
-                      }}
-                    >
-                      {busy ? (
-                        <>
-                          <LoaderCircle className="spin" size={13} /> Extracting...
-                        </>
-                      ) : (
-                        <>
-                          <Activity size={13} /> Extract Data
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2. Detected Fields Summary */}
-                <div className="card-white metrics-card">
-                  <div className="metrics-card-header">
-                    <h3>Detected Fields</h3>
-                    <span style={{ fontSize: '10px', color: '#888ea0', fontFamily: 'var(--font-mono)' }}>
-                      HEURISTICS
-                    </span>
-                  </div>
-
-                  <div className="metrics-big-stat">
-                    <div className="metrics-stat-label">Total fields detected</div>
-                    <div className="metrics-stat-value">{totalFieldsCount}</div>
-                    <div className="metrics-stat-sub">
-                      {result ? `${result.fields.emails.length + result.fields.phone_numbers.length} contacts & numbers` : 'No document extracted yet'}
-                    </div>
-                  </div>
-
-                  <div className="real-field-breakdown-list">
-                    <div className="real-field-breakdown-item">
-                      <span>
-                        <span className="stat-dot" /> Links & URLs
-                      </span>
-                      <strong>{result?.fields.urls.length || 0}</strong>
-                    </div>
-                    <div className="real-field-breakdown-item">
-                      <span>
-                        <span className="stat-dot" style={{ background: '#555' }} /> Phone Numbers
-                      </span>
-                      <strong>{result?.fields.phone_numbers.length || 0}</strong>
-                    </div>
-                    <div className="real-field-breakdown-item">
-                      <span>
-                        <span className="stat-dot" style={{ background: '#777' }} /> Currency Values
-                      </span>
-                      <strong>{result?.fields.currency_values.length || 0}</strong>
-                    </div>
-                    <div className="real-field-breakdown-item">
-                      <span>
-                        <span className="stat-dot" style={{ background: '#999' }} /> Section Headings
-                      </span>
-                      <strong>{result?.fields.possible_headings.length || 0}</strong>
-                    </div>
-                    <div className="real-field-breakdown-item">
-                      <span>
-                        <span className="stat-dot" style={{ background: '#bbb' }} /> Contact Emails
-                      </span>
-                      <strong>{result?.fields.emails.length || 0}</strong>
-                    </div>
-                  </div>
-                </div>
-
-                {/* 3. Document Inspector & Orb (Black Luxury Card) */}
-                <div className="card-black preview-orb-card">
-                  <div className="preview-orb-header">
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Eye size={14} /> File Inspector
-                    </span>
-                    <span style={{ fontSize: '10px', color: '#888d9e', fontFamily: 'var(--font-mono)' }}>
-                      {result ? result.file_type : 'STANDBY'}
-                    </span>
-                  </div>
-
-                  <div className="orb-display-stage">
-                    <img src="/liquid_chrome_orb.jpg" alt="Liquid Sphere" className="liquid-orb-image" />
-
-                    <div className="orb-file-meta-overlay">
-                      <div className="orb-file-name">
-                        {result ? result.filename : file ? file.name : 'No file loaded'}
-                      </div>
-                      <div className="orb-file-caption">
-                        {result
-                          ? `${formatBytes(result.size_bytes)} · ${result.fields.word_count} words`
-                          : file
-                          ? `${formatBytes(file.size)} · Pending extraction`
-                          : 'Drop a document to inspect'}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="preview-orb-footer">
-                    <span style={{ fontSize: '11px', color: '#a0a6b8' }}>
-                      {result ? formatDate(result.extracted_at) : 'Local OCR engine'}
-                    </span>
-
-                    <button
-                      className="orb-action-btn"
-                      onClick={() => (result ? saveCurrentDocument() : inputRef.current?.click())}
-                    >
-                      {result ? (isCurrentSaved ? 'Saved in History' : 'Save Extraction') : 'Upload Document'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bottom Row Grid */}
-              <div className="dashboard-grid-bottom">
-                {/* 1. Stored Documents & Storage History (The Storing Option!) */}
-                <div className="card-white saved-docs-card">
-                  <div className="saved-docs-header">
-                    <div className="saved-docs-title-pill">
-                      <div className="black-circle-icon">
-                        <FolderArchive size={14} />
-                      </div>
-                      <span>Saved Documents</span>
-                      <span style={{ fontSize: '11px', color: '#8d92a4' }}>({savedDocs.length})</span>
-                    </div>
-
-                    {savedDocs.length > 0 && (
-                      <button className="clear-storage-btn" onClick={clearAllSavedDocs} title="Clear saved history">
-                        Clear All
-                      </button>
-                    )}
-                  </div>
-
-                  {savedDocs.length > 0 ? (
-                    <div className="saved-docs-list">
-                      {savedDocs.map((doc) => {
-                        const isSelected = result?.id === doc.id;
-                        return (
-                          <div
-                            key={doc.id}
-                            className={`saved-doc-item ${isSelected ? 'active-item' : ''}`}
-                            onClick={() => {
-                              setResult(doc);
-                              setFile(null);
-                            }}
-                          >
-                            <div className="saved-doc-left">
-                              <IconForFile name={doc.filename} />
-                              <span className="saved-doc-name">{doc.filename}</span>
-                            </div>
-
-                            <div className="saved-doc-actions">
-                              <span className="saved-doc-count-tag">
-                                {doc.fields.emails.length +
-                                  doc.fields.phone_numbers.length +
-                                  doc.fields.currency_values.length +
-                                  doc.fields.urls.length}{' '}
-                                fields
-                              </span>
-
-                              <button
-                                className="saved-delete-btn"
-                                onClick={(e) => deleteSavedDoc(doc.id, e)}
-                                title="Remove from storage"
-                              >
-                                <Trash2 size={12} />
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="empty-saved-box">
-                      <p>No extractions saved in storage yet.</p>
-                      <span style={{ fontSize: '10px', color: '#888d9e' }}>
-                        Load a sample file to test immediately:
-                      </span>
-                      <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'center' }}>
-                        <button
-                          className="sample-load-chip-btn"
-                          onClick={() => loadSampleFile('acme_corp_contract.txt', '/samples/acme_corp_contract.txt')}
-                        >
-                          Load Sample Contract
-                        </button>
-                        <button
-                          className="sample-load-chip-btn"
-                          onClick={() =>
-                            loadSampleFile('quarterly_financials_2026.csv', '/samples/quarterly_financials_2026.csv')
-                          }
-                        >
-                          Load Sample CSV
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* 2. Real Extracted Fields Stream (Links, Numbers, Sections, Contacts) */}
-                <div className="card-black real-fields-hub-card">
-                  <div className="dark-wave-texture-overlay" />
-
-                  {/* Header Row */}
-                  <div className="hub-top-header-row">
-                    <div className="hub-badge-title">
-                      <span>Extracted Fields Stream</span>
-                      <span style={{ fontSize: '11px', color: '#8c93a8', fontFamily: 'var(--font-mono)' }}>
-                        {result ? `${result.filename} (${totalFieldsCount} detected)` : 'Waiting for document'}
-                      </span>
-                    </div>
-
-                    {result && (
-                      <div className="hub-download-actions">
-                        <button className="hub-action-btn-white" onClick={() => download('csv')}>
-                          <ArrowDownToLine size={12} /> Export CSV
-                        </button>
-                        <button className="hub-action-btn-white" onClick={() => download('json')}>
-                          <ArrowDownToLine size={12} /> Export JSON
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  {/* 4 Real Columns: Links, Numbers, Sections, Contacts */}
-                  <div className="hub-four-columns-grid">
-                    {/* Column 1: Links & Web URLs */}
-                    <div className="hub-field-column">
-                      <div className="hub-col-header">
-                        <div className="hub-col-title">
-                          <Globe size={13} />
-                          <span>Links & URLs</span>
-                        </div>
-                        <span className="hub-col-count-pill">
-                          {filteredFields?.urls.length ?? 0}
-                        </span>
-                      </div>
-
-                      <div className="hub-col-items-list">
-                        {filteredFields?.urls.length ? (
-                          filteredFields.urls.map((url, idx) => (
-                            <div className="hub-field-item-row" key={idx}>
-                              <a href={url} target="_blank" rel="noreferrer" title={url}>
-                                <ExternalLink size={10} style={{ display: 'inline', marginRight: '4px' }} />
-                                {url}
-                              </a>
-                              <button
-                                className={`hub-copy-btn ${copiedId === `u-${idx}` ? 'copied' : ''}`}
-                                onClick={() => copyToClipboard(url, `u-${idx}`)}
-                                title="Copy link"
-                              >
-                                {copiedId === `u-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                              </button>
-                            </div>
-                          ))
-                        ) : (
-                          <div className="hub-empty-field-text">
-                            {result ? 'No links found in document.' : 'No data.'}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Column 2: Numbers & Currency */}
-                    <div className="hub-field-column">
-                      <div className="hub-col-header">
-                        <div className="hub-col-title">
-                          <Hash size={13} />
-                          <span>Numbers & Currency</span>
-                        </div>
-                        <span className="hub-col-count-pill">
-                          {(filteredFields?.phone_numbers.length ?? 0) +
-                            (filteredFields?.currency_values.length ?? 0)}
-                        </span>
-                      </div>
-
-                      <div className="hub-col-items-list">
-                        {filteredFields &&
-                        (filteredFields.phone_numbers.length > 0 ||
-                          filteredFields.currency_values.length > 0) ? (
-                          <>
-                            {filteredFields.currency_values.map((curr, idx) => (
-                              <div className="hub-field-item-row" key={`curr-${idx}`}>
-                                <strong style={{ color: '#ffffff' }}>{curr}</strong>
-                                <button
-                                  className={`hub-copy-btn ${copiedId === `curr-${idx}` ? 'copied' : ''}`}
-                                  onClick={() => copyToClipboard(curr, `curr-${idx}`)}
-                                  title="Copy value"
-                                >
-                                  {copiedId === `curr-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                                </button>
-                              </div>
-                            ))}
-                            {filteredFields.phone_numbers.map((phone, idx) => (
-                              <div className="hub-field-item-row" key={`ph-${idx}`}>
-                                <a href={`tel:${phone}`} style={{ textDecoration: 'none' }}>
-                                  {phone}
-                                </a>
-                                <button
-                                  className={`hub-copy-btn ${copiedId === `ph-${idx}` ? 'copied' : ''}`}
-                                  onClick={() => copyToClipboard(phone, `ph-${idx}`)}
-                                  title="Copy phone"
-                                >
-                                  {copiedId === `ph-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                                </button>
-                              </div>
-                            ))}
-                          </>
-                        ) : (
-                          <div className="hub-empty-field-text">
-                            {result ? 'No numbers found.' : 'No data.'}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Column 3: Sections & Headings */}
-                    <div className="hub-field-column">
-                      <div className="hub-col-header">
-                        <div className="hub-col-title">
-                          <Heading size={13} />
-                          <span>Sections & Headings</span>
-                        </div>
-                        <span className="hub-col-count-pill">
-                          {filteredFields?.possible_headings.length ?? 0}
-                        </span>
-                      </div>
-
-                      <div className="hub-col-items-list">
-                        {filteredFields?.possible_headings.length ? (
-                          filteredFields.possible_headings.map((h, idx) => (
-                            <div className="hub-field-item-row" key={idx}>
-                              <span style={{ maxWidth: '140px', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                                {h}
-                              </span>
-                              <button
-                                className={`hub-copy-btn ${copiedId === `h-${idx}` ? 'copied' : ''}`}
-                                onClick={() => copyToClipboard(h, `h-${idx}`)}
-                                title="Copy heading"
-                              >
-                                {copiedId === `h-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                              </button>
-                            </div>
-                          ))
-                        ) : (
-                          <div className="hub-empty-field-text">
-                            {result ? 'No sections found.' : 'No data.'}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Column 4: Contact Emails & Dates */}
-                    <div className="hub-field-column">
-                      <div className="hub-col-header">
-                        <div className="hub-col-title">
-                          <Mail size={13} />
-                          <span>Contacts & Dates</span>
-                        </div>
-                        <span className="hub-col-count-pill">
-                          {(filteredFields?.emails.length ?? 0) + (filteredFields?.dates.length ?? 0)}
-                        </span>
-                      </div>
-
-                      <div className="hub-col-items-list">
-                        {filteredFields &&
-                        (filteredFields.emails.length > 0 || filteredFields.dates.length > 0) ? (
-                          <>
-                            {filteredFields.emails.map((e, idx) => (
-                              <div className="hub-field-item-row" key={`em-${idx}`}>
-                                <a href={`mailto:${e}`} style={{ textDecoration: 'none' }}>
-                                  {e}
-                                </a>
-                                <button
-                                  className={`hub-copy-btn ${copiedId === `em-${idx}` ? 'copied' : ''}`}
-                                  onClick={() => copyToClipboard(e, `em-${idx}`)}
-                                  title="Copy email"
-                                >
-                                  {copiedId === `em-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                                </button>
-                              </div>
-                            ))}
-                            {filteredFields.dates.map((d, idx) => (
-                              <div className="hub-field-item-row" key={`dt-${idx}`}>
-                                <span style={{ color: '#ffffff' }}>{d}</span>
-                                <button
-                                  className={`hub-copy-btn ${copiedId === `dt-${idx}` ? 'copied' : ''}`}
-                                  onClick={() => copyToClipboard(d, `dt-${idx}`)}
-                                  title="Copy date"
-                                >
-                                  {copiedId === `dt-${idx}` ? <Check size={11} /> : <Copy size={11} />}
-                                </button>
-                              </div>
-                            ))}
-                          </>
-                        ) : (
-                          <div className="hub-empty-field-text">
-                            {result ? 'No emails or dates found.' : 'No data.'}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </>
+          {activeNav === 'documents' && user && (
+            <DocumentLibrary
+              user={user}
+              departments={departments}
+              refreshSignal={libraryRefreshSignal}
+              onOpenUpload={() => setUploadOpen(true)}
+              onPreviewDocument={openDocumentPreview}
+              onOpenExtractedData={async (doc) => {
+                await selectDocForExtractedData(doc.id);
+                navigateTo('extracted');
+              }}
+              onDocumentsMutated={async () => {
+                await loadWorkspaceData();
+              }}
+            />
           )}
 
-          {/* VIEW: FIELDS DEEP-DIVE */}
-          {activeNav === 'fields' && (
-            <div className="dedicated-white-panel">
-              <div className="dedicated-view-header">
-                <div>
-                  <h2>All Extracted Fields</h2>
-                  <span style={{ fontSize: '12px', color: '#687082' }}>
-                    Real links, numbers, currency values, section headings, and contact emails extracted from {result?.filename || 'your document'}.
-                  </span>
-                </div>
-
-                <div className="dedicated-toolbar-actions">
-                  <button className="dedicated-pill-btn" onClick={() => download('csv')}>
-                    <Download size={14} /> Export CSV
-                  </button>
-                  <button className="dedicated-pill-btn" onClick={() => download('json')}>
-                    <Download size={14} /> Export JSON
-                  </button>
-                </div>
-              </div>
-
-              {result ? (
-                <div className="fields-chic-grid">
-                  {/* Links */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <Globe size={15} /> Links & Web URLs
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.urls.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.urls.length ? (
-                        filteredFields.urls.map((url, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <a href={url} target="_blank" rel="noreferrer" style={{ color: '#000', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                              <ExternalLink size={11} /> {url}
-                            </a>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `uf-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(url, `uf-${idx}`)}
-                            >
-                              {copiedId === `uf-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No URLs detected in this document.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Phone Numbers */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <Phone size={15} /> Phone Numbers
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.phone_numbers.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.phone_numbers.length ? (
-                        filteredFields.phone_numbers.map((phone, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <a href={`tel:${phone}`} style={{ color: '#000', textDecoration: 'none' }}>
-                              {phone}
-                            </a>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `pf-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(phone, `pf-${idx}`)}
-                            >
-                              {copiedId === `pf-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No phone numbers detected.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Currency Values */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <DollarSign size={15} /> Currency & Monetary Figures
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.currency_values.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.currency_values.length ? (
-                        filteredFields.currency_values.map((c, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <strong style={{ color: '#000000' }}>{c}</strong>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `cf-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(c, `cf-${idx}`)}
-                            >
-                              {copiedId === `cf-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No currency values detected.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Sections & Headings */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <Heading size={15} /> Document Sections & Headings
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.possible_headings.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.possible_headings.length ? (
-                        filteredFields.possible_headings.map((h, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <span>{h}</span>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `hf-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(h, `hf-${idx}`)}
-                            >
-                              {copiedId === `hf-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No section headings detected.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Contact Emails */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <Mail size={15} /> Contact Email Addresses
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.emails.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.emails.length ? (
-                        filteredFields.emails.map((e, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <a href={`mailto:${e}`} style={{ color: '#000', textDecoration: 'none' }}>
-                              {e}
-                            </a>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `ef-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(e, `ef-${idx}`)}
-                            >
-                              {copiedId === `ef-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No email addresses detected.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Dates */}
-                  <div className="field-chic-card">
-                    <div className="field-chic-header">
-                      <div className="field-chic-title">
-                        <Clock3 size={15} /> Dates & Timestamps
-                      </div>
-                      <span className="field-chic-badge">{filteredFields?.dates.length ?? 0}</span>
-                    </div>
-                    <div className="field-chic-items">
-                      {filteredFields?.dates.length ? (
-                        filteredFields.dates.map((d, idx) => (
-                          <div className="field-chic-row" key={idx}>
-                            <span>{d}</span>
-                            <button
-                              className={`field-copy-icon-btn ${copiedId === `df-${idx}` ? 'copied' : ''}`}
-                              onClick={() => copyToClipboard(d, `df-${idx}`)}
-                            >
-                              {copiedId === `df-${idx}` ? <Check size={12} /> : <Copy size={12} />}
-                            </button>
-                          </div>
-                        ))
-                      ) : (
-                        <span style={{ fontSize: '11px', color: '#8d92a4', fontStyle: 'italic' }}>
-                          No dates detected.
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '40px 20px', background: '#fafbfe', borderRadius: '16px' }}>
-                  <p style={{ fontSize: '13px', color: '#687082', marginBottom: '12px' }}>
-                    No document has been extracted yet.
-                  </p>
-                  <button className="action-capsule-black" onClick={() => inputRef.current?.click()}>
-                    <UploadCloud size={14} /> Upload Document
-                  </button>
-                </div>
-              )}
-            </div>
+          {activeNav === 'search' && user && (
+            <FindDocuments
+              user={user}
+              documents={documents}
+              departments={departments}
+              onPreviewDocument={openDocumentPreview}
+            />
           )}
 
-          {/* VIEW: TEXT OCR READER */}
-          {activeNav === 'text' && (
-            <div className="dedicated-white-panel">
-              <div className="dedicated-view-header">
-                <div>
-                  <h2>Extracted Text Stream</h2>
-                  <span style={{ fontSize: '12px', color: '#687082' }}>
-                    Full text stream parsed directly by PyMuPDF or Tesseract OCR.
-                  </span>
-                </div>
-
-                <div className="dedicated-toolbar-actions">
-                  <button
-                    className="dedicated-pill-btn"
-                    onClick={() => result && copyToClipboard(result.text, 'text-body')}
-                  >
-                    {copiedId === 'text-body' ? <Check size={14} color="#10b981" /> : <Copy size={14} />}
-                    <span>{copiedId === 'text-body' ? 'Copied' : 'Copy Text'}</span>
-                  </button>
-                  <button className="dedicated-pill-btn" onClick={downloadText}>
-                    <Download size={14} /> Download .txt
-                  </button>
-                </div>
-              </div>
-
-              {result ? (
-                <div className="text-reader-chic">
-                  <div className="text-reader-chic-header">
-                    <span>File: {result.filename}</span>
-                    <span>Words: {result.fields.word_count.toLocaleString()}</span>
-                    <span>Lines: {result.fields.line_count.toLocaleString()}</span>
-                    <span>Method: {result.extraction_method}</span>
-                  </div>
-                  <pre className="text-reader-chic-body">{result.text}</pre>
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '40px 20px', background: '#fafbfe', borderRadius: '16px' }}>
-                  <p style={{ fontSize: '13px', color: '#687082', marginBottom: '12px' }}>
-                    No document text available. Upload a file to read its contents.
-                  </p>
-                  <button className="action-capsule-black" onClick={() => inputRef.current?.click()}>
-                    <UploadCloud size={14} /> Upload Document
-                  </button>
-                </div>
-              )}
-            </div>
+          {activeNav === 'chat' && user && (
+            <AskAiWorkspace
+              user={user}
+              documents={documents}
+              initialConversationId={targetConversationId}
+              initialScopeDocumentId={targetChatScopeDocId}
+              onPreviewDocument={openDocumentPreview}
+              onConversationsChanged={async () => {
+                try {
+                  const list = await listConversations();
+                  setConversations(list);
+                } catch {
+                  // Ignore background refresh failure
+                }
+              }}
+            />
           )}
 
-          {/* VIEW: STORAGE HISTORY (The Storing Option!) */}
-          {activeNav === 'storage' && (
-            <div className="dedicated-white-panel">
-              <div className="dedicated-view-header">
-                <div>
-                  <h2>Saved Extractions Storage</h2>
-                  <span style={{ fontSize: '12px', color: '#687082' }}>
-                    Manage and reload all previously parsed documents stored locally in your browser session.
-                  </span>
-                </div>
-
-                {savedDocs.length > 0 && (
-                  <div className="dedicated-toolbar-actions">
-                    <button className="dedicated-pill-btn" onClick={clearAllSavedDocs}>
-                      <Trash2 size={14} /> Clear Storage
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {savedDocs.length > 0 ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  {savedDocs.map((doc) => (
-                    <div
-                      key={doc.id}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        padding: '14px 18px',
-                        background: '#f8f9fc',
-                        borderRadius: '14px',
-                        border: '1px solid #e7eaf2',
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-                        <IconForFile name={doc.filename} />
-                        <div>
-                          <strong style={{ fontSize: '13px', color: '#000000', display: 'block' }}>
-                            {doc.filename}
-                          </strong>
-                          <span style={{ fontSize: '11px', color: '#848a9b' }}>
-                            {formatBytes(doc.size_bytes)} · {doc.extraction_method} · Saved{' '}
-                            {formatDate(doc.savedAt)}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <button
-                          className="dedicated-pill-btn primary"
-                          style={{ height: '32px' }}
-                          onClick={() => {
-                            setResult(doc);
-                            setActiveNav('overview');
-                          }}
-                        >
-                          View in Dashboard
-                        </button>
-                        <button
-                          className="saved-delete-btn"
-                          style={{ padding: '6px' }}
-                          onClick={(e) => deleteSavedDoc(doc.id, e)}
-                          title="Delete from storage"
-                        >
-                          <Trash2 size={15} />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div style={{ textAlign: 'center', padding: '40px 20px', background: '#fafbfe', borderRadius: '16px' }}>
-                  <p style={{ fontSize: '13px', color: '#687082', marginBottom: '12px' }}>
-                    No documents currently stored in browser history.
-                  </p>
-                  <button className="action-capsule-black" onClick={() => inputRef.current?.click()}>
-                    <UploadCloud size={14} /> Upload & Extract Document
-                  </button>
-                </div>
-              )}
-            </div>
+          {activeNav === 'extracted' && (
+            <ExtractedDataView
+              documents={documents}
+              selectedDoc={selectedDoc}
+              onSelectDocument={selectDocForExtractedData}
+              onOpenUpload={() => setUploadOpen(true)}
+            />
           )}
-        </section>
-      </main>
+
+          {activeNav === 'admin' && user && (
+            <AdminConsole
+              user={user}
+              liveApiOnline={liveOnline}
+              initialReadiness={readiness}
+              onReadinessUpdated={(r) => setReadiness(r)}
+              onDepartmentsUpdated={async () => {
+                await loadWorkspaceData();
+              }}
+            />
+          )}
+
+          {activeNav === 'help' && (
+            <HelpCenter
+              onStartTour={() => setTourOpen(true)}
+              onNavigate={navigateTo}
+            />
+          )}
+        </main>
+      </div>
+
+      <UploadPanelModal
+        open={uploadOpen}
+        departments={departments}
+        defaultClassification={user?.preferences?.default_classification || 'department'}
+        defaultDepartmentId={user?.department_id}
+        onClose={() => setUploadOpen(false)}
+        onUploaded={async (doc) => {
+          await loadWorkspaceData(doc.id);
+          setLibraryRefreshSignal((n) => n + 1);
+          if (doc.status !== 'quarantined') {
+            showToast('Document verified and saved to your workspace.');
+          }
+        }}
+      />
+
+      <DocumentPreviewDialog
+        doc={previewDoc}
+        open={previewOpen}
+        loading={previewLoading}
+        onClose={() => setPreviewOpen(false)}
+        onOpenExtractedData={async (doc) => {
+          await selectDocForExtractedData(doc.id);
+          navigateTo('extracted');
+        }}
+        onAskAboutDocument={(doc) => {
+          setTargetChatScopeDocId(doc.id);
+          setTargetConversationId(null);
+          navigateTo('chat');
+        }}
+      />
+
+      <OnboardingTourDialog
+        open={tourOpen}
+        onClose={() => setTourOpen(false)}
+        onComplete={completeOnboarding}
+        onNavigate={navigateTo}
+        onOpenUpload={() => setUploadOpen(true)}
+      />
     </>
   );
 }
