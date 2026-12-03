@@ -2,7 +2,7 @@
 
 **Turn your company's document library into a secure, searchable knowledge base powered by Retrieval-Augmented Generation.**
 
-> **Release Status:** `Enterprise RAG Edition — Development Release` (branch `main`, commit `3fcace1` and subsequent doc update; backend package `1.1.0`, frontend package `1.0.0`, Alembic schema `0003_user_preferences`; no formal Git release tag published yet; documentation updated `2026-12-04`).
+> **Release Status:** `Enterprise RAG Edition — Development Release` (branch `main`; backend package `1.1.0`, frontend package `1.0.0`, Alembic schema `0003_user_preferences`; no formal Git release tag published yet; documentation updated `2026-12-04`).
 
 `extract.ai` is an **Enterprise Retrieval-Augmented Generation (RAG)** platform that enables authorized employees to search private company documents, retrieve exact source passages, and ask natural-language questions with verifiable, evidence-backed answers and page-level citations. While traditional AI chatbots rely only on static pretraining weights, `extract.ai` enforces **organization, department, and document-level access controls inside SQL before retrieval**, then feeds only verified company excerpts to local open-weights models (`BGE-M3` and `Qwen 3.5 4B`) running privately on your own hardware.
 
@@ -397,8 +397,8 @@ Legacy bridge routes under `/api` (`/api/health`, `/api/extract`, `/api/export/j
 - **Production Backend Status:** **Pending Backend Hosting.** No public HTTPS backend URL (`VITE_API_BASE_URL`) is currently configured on Vercel.
 
 ### Important Architectural Note About Vercel Hosting
-- Vercel hosts only the static React + Vite frontend bundle. Because `extract.ai`'s RAG engine relies on native PostgreSQL 16 + `pgvector`, Redis, Celery workers, ClamAV, Tesseract OCR, private file storage, and Ollama inference (`bge-m3` + `qwen3.5:4b`), **deploying `frontend` to Vercel alone does not host the RAG backend or AI models**.
-- In [frontend/src/api/client.ts](frontend/src/api/client.ts), non-loopback origins intentionally default `API_BASE` to `""` (empty relative path) rather than shipping `127.0.0.1:8000` or `localhost:8000` in production bundles. Without a configured `VITE_API_BASE_URL` pointing to an approved HTTPS backend, a Vercel deployment functions strictly as a **static frontend preview (`API Offline`)**, with full hosted RAG status marked **Pending Backend Infrastructure**.
+- Vercel hosts only the static React + Vite frontend bundle. Because `extract.ai`'s RAG engine relies on **Python 3.12** ([backend/Dockerfile](backend/Dockerfile)), **PostgreSQL 16 + `pgvector`**, **Redis**, **Celery workers**, **ClamAV**, **Tesseract OCR**, private storage, and **Ollama (`bge-m3` + `qwen3.5:4b`)**, **do not link `backend/` as a Vercel Serverless project**—host the backend via [backend/Dockerfile](backend/Dockerfile) / [docker-compose.yml](docker-compose.yml) on a container/VM platform instead.
+- In [frontend/src/api/client.ts](frontend/src/api/client.ts), non-loopback origins intentionally default `API_BASE` to `""` and `checkApiHealth()` verifies strict JSON `{ "status": "ok" }`, while `vercel.json` excludes `/api/*` from the SPA `/index.html` rewrite. Without `VITE_API_BASE_URL` pointing to an approved HTTPS backend, the Vercel site renders cleanly as a **static frontend preview (`API Offline`)** until hosted backend infrastructure is connected.
 
 ### How to Connect an Approved Production Backend to Vercel Later
 1. Deploy the FastAPI backend, Celery worker, Redis, ClamAV, PostgreSQL 16 + `pgvector`, private S3 storage, and approved Ollama/model host on secure HTTPS infrastructure following the hardening checklist in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (`APP_ENV=production`, strong `SECRET_KEY`, `SESSION_COOKIE_SECURE=true`, `CORS_ORIGINS=https://<your-vercel-domain>`).
