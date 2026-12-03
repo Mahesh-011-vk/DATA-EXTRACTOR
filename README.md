@@ -2,7 +2,7 @@
 
 **Turn your company's document library into a secure, searchable knowledge base powered by Retrieval-Augmented Generation.**
 
-> **Release Status:** `Enterprise RAG Edition — Development Release` (latest verified commit: `e78a5c0` on `main`; backend package `1.1.0`, frontend package `1.0.0`, Alembic schema `0003_user_preferences`; no formal Git release tag published yet; documentation updated `2026-12-04`).
+> **Release Status:** `Enterprise RAG Edition — Development Release` (branch `main`, commit `3fcace1` and subsequent doc update; backend package `1.1.0`, frontend package `1.0.0`, Alembic schema `0003_user_preferences`; no formal Git release tag published yet; documentation updated `2026-12-04`).
 
 `extract.ai` is an **Enterprise Retrieval-Augmented Generation (RAG)** platform that enables authorized employees to search private company documents, retrieve exact source passages, and ask natural-language questions with verifiable, evidence-backed answers and page-level citations. While traditional AI chatbots rely only on static pretraining weights, `extract.ai` enforces **organization, department, and document-level access controls inside SQL before retrieval**, then feeds only verified company excerpts to local open-weights models (`BGE-M3` and `Qwen 3.5 4B`) running privately on your own hardware.
 
@@ -390,10 +390,11 @@ Legacy bridge routes under `/api` (`/api/health`, `/api/extract`, `/api/export/j
 
 ## 15. Deployment and Vercel
 
-### Verified Vercel Configuration & Linkage Status
+### Verified Vercel Configuration & Deployment Status
 - Repository build configuration files exist at [vercel.json](vercel.json) (`buildCommand: "cd frontend && npm install && npm run build"`, `outputDirectory: "frontend/dist"`, `framework: "vite"`, SPA rewrite `/(.*) -> /index.html`) and [frontend/vercel.json](frontend/vercel.json).
-- Local linkage metadata exists in `frontend/.vercel/project.json` (gitignored, not committed) linking directory `frontend` to Vercel project name `frontend` (`projectId: prj_6GsC5JSt4yRr4uMGj4JaD8PVPk7h`).
-- **Vercel CLI is not installed in this environment (`vercel` command not found), no public Vercel production URL is configured or deployed from this session, and no hosted production backend URL exists yet.**
+- Vercel Git integration links [Mahesh-011-vk/DATA-EXTRACTOR](https://github.com/Mahesh-011-vk/DATA-EXTRACTOR) (`main` branch) to project `viratmahesh11-9232s-projects/frontend` (`Root Directory: .`, Node `24.x`).
+- **Verified Frontend Production URL (Static UI Preview):** https://frontend-delta-one-29.vercel.app (project alias `https://frontend-viratmahesh11-9232s-projects.vercel.app`; deployed and verified live on `2026-12-04`, HTTP `200` on HTML, JS/CSS bundles, and SPA routes).
+- **Production Backend Status:** **Pending Backend Hosting.** No public HTTPS backend URL (`VITE_API_BASE_URL`) is currently configured on Vercel.
 
 ### Important Architectural Note About Vercel Hosting
 - Vercel hosts only the static React + Vite frontend bundle. Because `extract.ai`'s RAG engine relies on native PostgreSQL 16 + `pgvector`, Redis, Celery workers, ClamAV, Tesseract OCR, private file storage, and Ollama inference (`bge-m3` + `qwen3.5:4b`), **deploying `frontend` to Vercel alone does not host the RAG backend or AI models**.
