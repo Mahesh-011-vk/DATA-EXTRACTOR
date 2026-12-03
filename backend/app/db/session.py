@@ -17,17 +17,27 @@ def _configure_sqlite_pragmas(engine: Engine) -> None:
         cursor.close()
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Normalize standard PostgreSQL URLs to the psycopg v3 SQLAlchemy driver."""
+    if database_url.startswith("postgres://"):
+        return "postgresql+psycopg://" + database_url[len("postgres://") :]
+    if database_url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + database_url[len("postgresql://") :]
+    return database_url
+
+
 def build_engine(database_url: str, echo: bool = False) -> Engine:
+    normalized_url = normalize_database_url(database_url)
     connect_args: dict[str, object] = {}
-    if database_url.startswith("sqlite"):
+    if normalized_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
     engine = create_engine(
-        database_url,
+        normalized_url,
         echo=echo,
         pool_pre_ping=True,
         connect_args=connect_args,
     )
-    if database_url.startswith("sqlite"):
+    if normalized_url.startswith("sqlite"):
         _configure_sqlite_pragmas(engine)
     return engine
 

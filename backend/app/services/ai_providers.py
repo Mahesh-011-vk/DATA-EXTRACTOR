@@ -8,19 +8,20 @@ from urllib.parse import urlparse
 
 import httpx
 
-from app.core.config import Settings
+from app.core.config import Settings, is_internal_ollama_host
 from app.core.exceptions import AppError, ProviderNotConfiguredError, ValidationRejectedError
 from app.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-_LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1", "ollama", "host.docker.internal"}
-
 
 def _ensure_local_ollama_allowed(base_url: str, settings: Settings) -> None:
     parsed = urlparse(base_url)
     host = (parsed.hostname or "").lower()
-    if not settings.allow_external_ai and host not in _LOCAL_HOSTS:
+    if not settings.allow_external_ai and not is_internal_ollama_host(
+        host,
+        allow_docker_internal=not settings.is_production_like,
+    ):
         raise ProviderNotConfiguredError(
             "Remote AI endpoint blocked while ALLOW_EXTERNAL_AI=false."
         )

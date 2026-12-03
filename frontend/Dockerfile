@@ -14,8 +14,15 @@ RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+ENV PORT=8080 \
+    BACKEND_INTERNAL_URL=http://backend:8000
+
+USER root
+RUN chown -R nginx:nginx /etc/nginx/conf.d && chmod 755 /etc/nginx/conf.d
+USER nginx
+
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=builder /app/dist /usr/share/nginx/html
 
 EXPOSE 8080
-CMD ["nginx", "-g", "daemon off;"]
+CMD ["sh", "-c", "export PORT=${PORT:-8080} BACKEND_INTERNAL_URL=${BACKEND_INTERNAL_URL%/} && export DNS_RESOLVER=$(awk '/^nameserver/{print ($2 ~ /:/ ? \"[\"$2\"]\" : $2); exit}' /etc/resolv.conf) && export DNS_RESOLVER=${DNS_RESOLVER:-127.0.0.11} && envsubst '${PORT} ${DNS_RESOLVER} ${BACKEND_INTERNAL_URL}' < /etc/nginx/templates/default.conf.template > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]

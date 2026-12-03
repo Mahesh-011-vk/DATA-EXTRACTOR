@@ -13,6 +13,16 @@ _DEFAULT_DEV_SECRET = "dev-only-insecure-secret-key-change-before-deploy-32"
 _LOCAL_AI_HOSTS = {"localhost", "127.0.0.1", "::1", "ollama"}
 
 
+def is_internal_ollama_host(host: str, *, allow_docker_internal: bool = False) -> bool:
+    """Return True when Ollama runs locally or on private Railway internal networking."""
+    normalized = host.strip().lower()
+    if normalized in _LOCAL_AI_HOSTS or normalized.endswith(".railway.internal"):
+        return True
+    if allow_docker_internal and normalized == "host.docker.internal":
+        return True
+    return False
+
+
 class Settings(BaseSettings):
     """Validated application configuration loaded from environment and .env files."""
 
@@ -169,10 +179,7 @@ class Settings(BaseSettings):
         if self.ai_provider == "ollama" and not self.allow_external_ai:
             parsed = urlparse(self.ollama_base_url)
             host = (parsed.hostname or "").lower()
-            allowed_hosts = set(_LOCAL_AI_HOSTS)
-            if not self.is_production_like:
-                allowed_hosts.add("host.docker.internal")
-            if host not in allowed_hosts:
+            if not is_internal_ollama_host(host, allow_docker_internal=not self.is_production_like):
                 raise ValueError(
                     f"OLLAMA_BASE_URL host '{host}' is non-local while ALLOW_EXTERNAL_AI=false."
                 )

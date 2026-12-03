@@ -8,6 +8,23 @@ import pytest
 from pydantic import ValidationError
 
 from app.core.config import Settings
+from app.db.session import normalize_database_url
+
+
+def test_normalize_database_url_and_railway_internal_ai() -> None:
+    assert normalize_database_url("postgres://u:p@h:5432/db") == "postgresql+psycopg://u:p@h:5432/db"
+    assert normalize_database_url("postgresql://u:p@h:5432/db") == "postgresql+psycopg://u:p@h:5432/db"
+    assert normalize_database_url("sqlite+pysqlite:///x.db") == "sqlite+pysqlite:///x.db"
+
+    internal = Settings(
+        _env_file=None,
+        app_env="production",
+        secret_key="x" * 40,
+        session_cookie_secure=True,
+        ollama_base_url="http://ollama.railway.internal:11434",
+        allow_external_ai=False,
+    )
+    assert internal.ollama_base_url == "http://ollama.railway.internal:11434"
 
 
 def test_production_security_invariants_enforced() -> None:

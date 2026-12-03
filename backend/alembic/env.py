@@ -8,7 +8,7 @@ from sqlalchemy import pool
 
 from app.core.config import get_settings
 from app.db.base import Base
-from app.db.session import build_engine
+from app.db.session import build_engine, normalize_database_url
 import app.models  # noqa: F401  # ensure all models register on Base.metadata
 
 config = context.config
@@ -20,7 +20,8 @@ target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    return os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    raw_url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    return normalize_database_url(raw_url)
 
 
 def run_migrations_offline() -> None:
