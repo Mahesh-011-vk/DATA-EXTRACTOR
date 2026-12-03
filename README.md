@@ -190,9 +190,9 @@ Recorded after similarity threshold (`0.42`) and score-margin (`0.14`) gating ag
 
 Re-executed locally across all live services after the final Classic Enterprise RAG refinement (`2026-12-04`):
 - **Backend (`pytest -v -rs`)**: **`68 passed, 0 failed, 0 skipped`** (`317.16s`, including all Stage 1/2 security checks, live PostgreSQL/Redis/ClamAV/Ollama E2E, `test_ux_support_apis.py`, and `test_synthetic_three_doc_rag_demo.py`; expanded from the earlier 64-test Stage 2 baseline).
-- **Frontend (`vitest run`)**: **`7 passed, 0 failed`** across **`2` test files** (`src/test/security.test.ts`: `2/2`, `src/test/App.test.tsx`: `5/5`, expanded from the earlier 6-test Stage 2 baseline).
+- **Frontend (`vitest run`)**: **`8 passed, 0 failed`** across **`2` test files** (`src/test/security.test.ts`: `3/3`, `src/test/App.test.tsx`: `5/5`, expanded from the earlier 6-test Stage 2 baseline).
 - **TypeScript (`./node_modules/.bin/tsc --noEmit`)**: **Passed** (`exit 0`).
-- **Frontend Production Build (`tsc -b && vite build`)**: **Passed** (`dist/index.html` `0.60 kB`, CSS `36.02 kB`, JS `362.30 kB`).
+- **Frontend Production Build (`tsc -b && vite build`)**: **Passed** (`dist/index.html` `0.60 kB`, CSS `36.02 kB`, JS `362.71 kB`).
 
 ---
 
@@ -381,7 +381,7 @@ Legacy bridge routes under `/api` (`/api/health`, `/api/extract`, `/api/export/j
 
 ## 14. Current Project Status and Limitations
 
-- **Verified Working Locally:** Full PostgreSQL 16 + `pgvector` HNSW & GIN FTS pipeline, real `BGE-M3` (`1024-d`) embeddings, real `Qwen 3.5 4B` grounded generation, ClamAV fail-closed malware scanning, Tesseract OCR, Celery background ingestion, multi-turn conversation persistence, dynamic permission revocation, all 68 backend pytest tests, and all 7 Vitest + Vite production build checks pass.
+- **Verified Working Locally:** Full PostgreSQL 16 + `pgvector` HNSW & GIN FTS pipeline, real `BGE-M3` (`1024-d`) embeddings, real `Qwen 3.5 4B` grounded generation, ClamAV fail-closed malware scanning, Tesseract OCR, Celery background ingestion, multi-turn conversation persistence, dynamic permission revocation, all 68 backend pytest tests, and all 8 Vitest + Vite production build checks pass.
 - **Cross-Encoder Reranking Disabled:** `RAG_RERANKER_ENABLED` is `false` by default; search uses the tuned Hybrid Reciprocal Rank Fusion baseline.
 - **Interactive Chrome Walkthrough Pending:** Automated Chrome DevTools browser driving (`list_pages`) could not attach locally because Google Chrome remote debugging (`chrome://inspect/#remote-debugging` / `DevToolsActivePort`) was not active; UI behavior was verified via Vitest DOM specs and live Vite/FastAPI health verification rather than an interactive automated Chrome walkthrough.
 - **Pending Production Validation:** Large-scale real enterprise corpus benchmarking and hosted production cloud backend provisioning remain outside current local verification.
@@ -391,7 +391,7 @@ Legacy bridge routes under `/api` (`/api/health`, `/api/extract`, `/api/export/j
 ## 15. Deployment and Vercel
 
 ### Verified Vercel Configuration & Deployment Status
-- Repository build configuration files exist at [vercel.json](vercel.json) (`buildCommand: "cd frontend && npm install && npm run build"`, `outputDirectory: "frontend/dist"`, `framework: "vite"`, SPA rewrite `/(.*) -> /index.html`) and [frontend/vercel.json](frontend/vercel.json).
+- Repository build configuration files exist at [vercel.json](vercel.json) (`buildCommand: "cd frontend && npm install && npm run build"`, `outputDirectory: "frontend/dist"`, `framework: "vite"`, SPA rewrite `/((?!api/).*) -> /index.html` so missing `/api/*` requests never masquerade as `200 OK` HTML) and [frontend/vercel.json](frontend/vercel.json).
 - Vercel Git integration links [Mahesh-011-vk/DATA-EXTRACTOR](https://github.com/Mahesh-011-vk/DATA-EXTRACTOR) (`main` branch) to project `viratmahesh11-9232s-projects/frontend` (`Root Directory: .`, Node `24.x`).
 - **Verified Frontend Production URL (Static UI Preview):** https://frontend-delta-one-29.vercel.app (project alias `https://frontend-viratmahesh11-9232s-projects.vercel.app`; deployed and verified live on `2026-12-04`, HTTP `200` on HTML, JS/CSS bundles, and SPA routes).
 - **Production Backend Status:** **Pending Backend Hosting.** No public HTTPS backend URL (`VITE_API_BASE_URL`) is currently configured on Vercel.

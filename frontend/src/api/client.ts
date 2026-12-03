@@ -297,22 +297,25 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
     credentials: 'include',
   });
 
-  if (!response.ok) {
-    let code = `http_${response.status}`;
-    let message = `Request failed (${response.status}).`;
-    try {
-      const payload = await response.json();
-      if (payload?.error?.code) code = String(payload.error.code);
-      if (payload?.error?.message) message = String(payload.error.message);
-      else if (typeof payload?.detail === 'string') message = payload.detail;
-    } catch {
-      // Ignore non-JSON error body
+    if (!response.ok) {
+      let code = `http_${response.status}`;
+      let message =
+        API_BASE === '' && (response.status === 404 || response.status === 405)
+          ? 'Backend API is not connected to this hosted frontend. Configure VITE_API_BASE_URL for a hosted backend, or use the local stack at http://127.0.0.1:5173/.'
+          : `Request failed (${response.status}).`;
+      try {
+        const payload = await response.json();
+        if (payload?.error?.code) code = String(payload.error.code);
+        if (payload?.error?.message) message = String(payload.error.message);
+        else if (typeof payload?.detail === 'string') message = payload.detail;
+      } catch {
+        // Ignore non-JSON error body
+      }
+      if (response.status === 401 && path !== '/api/v1/auth/login' && path !== '/api/v1/auth/me') {
+        onUnauthorizedCallback?.();
+      }
+      throw new ApiError(response.status, code, message);
     }
-    if (response.status === 401 && path !== '/api/v1/auth/login' && path !== '/api/v1/auth/me') {
-      onUnauthorizedCallback?.();
-    }
-    throw new ApiError(response.status, code, message);
-  }
 
   return (await response.json()) as T;
 }
@@ -320,7 +323,11 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
 export async function checkApiHealth(): Promise<boolean> {
   try {
     const res = await fetch(`${API_BASE}/api/v1/health/live`, { credentials: 'include' });
-    return res.ok;
+    if (!res.ok) return false;
+    const ct = res.headers.get('content-type') || '';
+    if (!ct.toLowerCase().includes('application/json')) return false;
+    const data = (await res.json()) as { status?: string };
+    return data?.status === 'ok';
   } catch {
     return false;
   }

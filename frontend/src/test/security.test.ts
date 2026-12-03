@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { checkApiHealth } from '../api/client';
 import { extractStructuredFields } from '../documentParser';
 import { sanitizeSafeHttpUrl } from '../utils/url';
 import { buildSafeCsvContent, sanitizeCsvCell } from '../utils/export';
@@ -28,5 +29,25 @@ describe('Frontend Stage 1 security helpers', () => {
     ]);
     expect(csv).toContain('"\'=evil.csv"');
     expect(csv).toContain('"hello, ""world"""');
+  });
+
+  it('rejects HTML SPA fallback responses in checkApiHealth and requires valid JSON status ok', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    fetchSpy.mockResolvedValueOnce(
+      new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    expect(await checkApiHealth()).toBe(false);
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    expect(await checkApiHealth()).toBe(true);
+    fetchSpy.mockRestore();
   });
 });
