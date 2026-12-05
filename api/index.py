@@ -27,6 +27,34 @@ _bootstrap_lock = threading.Lock()
 _bootstrap_done = False
 
 
+def _current_alembic_rev(conn) -> str | None:
+    has_alembic = bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_name = 'alembic_version')"
+            )
+        ).scalar()
+    )
+    if not has_alembic:
+        return None
+    return conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar()
+
+
+def _has_users(conn) -> bool:
+    has_table = bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
+                "WHERE table_schema = 'public' AND table_name = 'users')"
+            )
+        ).scalar()
+    )
+    if not has_table:
+        return False
+    return bool(conn.execute(text("SELECT EXISTS (SELECT 1 FROM users LIMIT 1)")).scalar())
+
+
 def _ensure_serverless_bootstrap() -> None:
     """Ensure Postgres schema is migrated to head and optional initial admin exists."""
     global _bootstrap_done
@@ -41,6 +69,10 @@ def _ensure_serverless_bootstrap() -> None:
         _bootstrap_done = True
         return
 
+    admin_email = (os.getenv("BOOTSTRAP_ADMIN_EMAIL") or "").strip().lower()
+    admin_password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD") or ""
+    wants_admin_seed = bool(admin_email and len(admin_password) >= settings.min_password_length)
+
     with _bootstrap_lock:
         if _bootstrap_done:
             return
@@ -48,85 +80,60 @@ def _ensure_serverless_bootstrap() -> None:
         engine = build_engine(migration_url)
         try:
             with engine.connect() as conn:
-                has_alembic = bool(
-                    conn.execute(
-                        text(
-                            "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
-                            "WHERE table_schema = 'public' AND table_name = 'alembic_version')"
-                        )
-                    ).scalar()
-                )
-                current_rev = (
-                    conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar()
-                    if has_alembic
-                    else None
-                )
-                if current_rev != HEAD_REVISION:
+                needs_migration = _current_alembic_rev(conn) != HEAD_REVISION
+                needs_seed = wants_admin_seed and not _has_users(conn)
+
+                if needs_migration or needs_seed:
                     conn.execute(text("SELECT pg_advisory_lock(84291042)"))
                     try:
                         conn.commit()
-                        has_alembic_locked = bool(
-                            conn.execute(
-                                text(
-                                    "SELECT EXISTS (SELECT 1 FROM information_schema.tables "
-                                    "WHERE table_schema = 'public' AND table_name = 'alembic_version')"
-                                )
-                            ).scalar()
-                        )
-                        current_locked = (
-                            conn.execute(text("SELECT version_num FROM alembic_version LIMIT 1")).scalar()
-                            if has_alembic_locked
-                            else None
-                        )
-                        if current_locked != HEAD_REVISION:
+                        if _current_alembic_rev(conn) != HEAD_REVISION:
                             from alembic import command
                             from alembic.config import Config
 
                             cfg = Config(str(BACKEND_DIR / "alembic.ini"))
                             cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
                             command.upgrade(cfg, "head")
+
+                        if wants_admin_seed and not _has_users(conn):
+                            session_factory = get_session_factory(settings)
+                            with session_factory() as db:
+                                user_count = int(db.scalar(select(func.count(User.id))) or 0)
+                                if user_count == 0:
+                                    org_slug = (os.getenv("BOOTSTRAP_ORG_SLUG") or "default").strip().lower()
+                                    org_name = (os.getenv("BOOTSTRAP_ORG_NAME") or "Default Enterprise").strip()
+                                    dept_code = (os.getenv("BOOTSTRAP_DEPT_CODE") or "GEN").strip().upper()
+                                    dept_name = (os.getenv("BOOTSTRAP_DEPT_NAME") or "General Operations").strip()
+
+                                    org = db.scalars(select(Organization).where(Organization.slug == org_slug)).first()
+                                    if org is None:
+                                        org = Organization(name=org_name, slug=org_slug)
+                                        db.add(org)
+                                        db.flush()
+                                    dept = db.scalars(
+                                        select(Department).where(Department.org_id == org.id, Department.code == dept_code)
+                                    ).first()
+                                    if dept is None:
+                                        dept = Department(org_id=org.id, name=dept_name, code=dept_code)
+                                        db.add(dept)
+                                        db.flush()
+                                    role = get_role_by_name(db, RoleName.SYSTEM_ADMIN.value)
+                                    user = User(
+                                        org_id=org.id,
+                                        department_id=dept.id,
+                                        role_id=role.id,
+                                        email=admin_email,
+                                        full_name=(os.getenv("BOOTSTRAP_ADMIN_NAME") or "System Administrator").strip(),
+                                        password_hash=hash_password(admin_password, min_length=settings.min_password_length),
+                                    )
+                                    db.add(user)
+                                    db.commit()
                     finally:
                         try:
                             conn.execute(text("SELECT pg_advisory_unlock(84291042)"))
                             conn.commit()
                         except Exception:
                             pass
-
-            admin_email = (os.getenv("BOOTSTRAP_ADMIN_EMAIL") or "").strip().lower()
-            admin_password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD") or ""
-            if admin_email and len(admin_password) >= settings.min_password_length:
-                session_factory = get_session_factory(settings)
-                with session_factory() as db:
-                    user_count = int(db.scalar(select(func.count(User.id))) or 0)
-                    if user_count == 0:
-                        org_slug = (os.getenv("BOOTSTRAP_ORG_SLUG") or "default").strip().lower()
-                        org_name = (os.getenv("BOOTSTRAP_ORG_NAME") or "Default Enterprise").strip()
-                        dept_code = (os.getenv("BOOTSTRAP_DEPT_CODE") or "GEN").strip().upper()
-                        dept_name = (os.getenv("BOOTSTRAP_DEPT_NAME") or "General Operations").strip()
-
-                        org = db.scalars(select(Organization).where(Organization.slug == org_slug)).first()
-                        if org is None:
-                            org = Organization(name=org_name, slug=org_slug)
-                            db.add(org)
-                            db.flush()
-                        dept = db.scalars(
-                            select(Department).where(Department.org_id == org.id, Department.code == dept_code)
-                        ).first()
-                        if dept is None:
-                            dept = Department(org_id=org.id, name=dept_name, code=dept_code)
-                            db.add(dept)
-                            db.flush()
-                        role = get_role_by_name(db, RoleName.SYSTEM_ADMIN.value)
-                        user = User(
-                            org_id=org.id,
-                            department_id=dept.id,
-                            role_id=role.id,
-                            email=admin_email,
-                            full_name=(os.getenv("BOOTSTRAP_ADMIN_NAME") or "System Administrator").strip(),
-                            password_hash=hash_password(admin_password, min_length=settings.min_password_length),
-                        )
-                        db.add(user)
-                        db.commit()
             _bootstrap_done = True
         except Exception as exc:
             logger.warning("serverless_bootstrap_deferred", exc_type=exc.__class__.__name__)

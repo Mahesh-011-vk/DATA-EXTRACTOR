@@ -148,8 +148,16 @@ def extract_structured_segments(
     deterministically in finally.
     """
     suffix = ext if ext.startswith(".") else f".{ext}"
-    temp_dir = settings.upload_dir.resolve()
-    temp_dir.mkdir(parents=True, exist_ok=True)
+    if os.getenv("VERCEL"):
+        temp_dir = (Path(tempfile.gettempdir()) / "extract_ai_uploads").resolve()
+        temp_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        try:
+            temp_dir = settings.upload_dir.resolve()
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            temp_dir = (Path(tempfile.gettempdir()) / "extract_ai_uploads").resolve()
+            temp_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(temp_dir, 0o700)
     except OSError:

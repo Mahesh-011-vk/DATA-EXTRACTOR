@@ -65,6 +65,26 @@ def _openai_url_path(base_url: str, endpoint: str) -> str:
     return f"/v1/{clean_endpoint}"
 
 
+def _gateway_error_detail(resp: httpx.Response) -> str:
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                code = str(err.get("code") or "").strip()
+                msg = str(err.get("message") or "").strip()
+                combined = ": ".join(p for p in (code, msg) if p)
+                if combined:
+                    return combined[:180]
+            msg = str(payload.get("message") or payload.get("detail") or "").strip()
+            if msg:
+                return msg[:180]
+    except Exception:
+        pass
+    text = (resp.text or "").strip().replace("\n", " ")
+    return text[:180] if text else f"HTTP {resp.status_code}"
+
+
 def _build_external_client(settings: Settings, *, timeout: float | None = None) -> tuple[httpx.Client, str]:
     base_url, api_key = _resolve_external_endpoint(settings)
     client = httpx.Client(
@@ -454,8 +474,15 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             try:
                 resp = client.post(path, json=body)
                 if resp.status_code in {401, 402, 403, 404, 429}:
+                    detail = _gateway_error_detail(resp)
+                    logger.warning(
+                        "external_embedding_gateway_rejected",
+                        status_code=resp.status_code,
+                        model=self.model_name,
+                        detail=detail,
+                    )
                     raise ProviderNotConfiguredError(
-                        f"External embedding gateway rejected request (HTTP {resp.status_code}) for model '{self.model_name}'."
+                        f"External embedding gateway rejected request (HTTP {resp.status_code}) for model '{self.model_name}': {detail}"
                     )
                 if resp.status_code >= 500:
                     raise httpx.HTTPStatusError("External gateway error", request=resp.request, response=resp)
@@ -514,8 +541,15 @@ class OpenAICompatibleChatProvider(LLMProvider):
                         payload = {k: v for k, v in payload.items() if k != "response_format"}
                         resp = client.post(path, json=payload)
                     if resp.status_code in {401, 402, 403, 404, 429}:
+                        detail = _gateway_error_detail(resp)
+                        logger.warning(
+                            "external_chat_gateway_rejected",
+                            status_code=resp.status_code,
+                            model=self.model_name,
+                            detail=detail,
+                        )
                         raise ProviderNotConfiguredError(
-                            f"External chat gateway rejected request (HTTP {resp.status_code}) for model '{self.model_name}'."
+                            f"External chat gateway rejected request (HTTP {resp.status_code}) for model '{self.model_name}': {detail}"
                         )
                     if resp.status_code >= 500:
                         raise httpx.HTTPStatusError("External gateway error", request=resp.request, response=resp)
