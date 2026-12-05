@@ -1,4 +1,4 @@
-# Extract AI RAG (`extract.ai`) — Hybrid-RAG Document Intelligence Platform
+# Extract AI RAG — Hybrid-RAG Document Intelligence Platform
 
 **Turn company documents, PDFs, spreadsheets, and notes into a permission-aware, citation-grounded knowledge base powered by Hybrid Retrieval-Augmented Generation.**
 
