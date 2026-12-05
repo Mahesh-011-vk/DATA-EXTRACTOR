@@ -192,7 +192,15 @@ export function UploadPanelModal({
         }
 
         const job = doc.latest_ingestion_job;
-        if (job && job.status !== 'indexed' && job.status !== 'failed') {
+        if (job && job.status === 'failed') {
+          updateQueueItem(item.id, {
+            status: 'error',
+            stageLabel: friendlyStageLabel('failed'),
+            progressPct: job.progress_pct,
+            error: job.error_detail || 'Processing did not complete.',
+            document: doc,
+          });
+        } else if (job && job.status !== 'indexed') {
           updateQueueItem(item.id, {
             status: 'tracking',
             stageLabel: friendlyStageLabel(job.current_stage),
