@@ -438,7 +438,7 @@ class OpenAICompatibleEmbeddingProvider(EmbeddingProvider):
             for start in range(0, len(texts), batch_size):
                 batch = texts[start : start + batch_size]
                 body: dict[str, Any] = {"model": self.model_name, "input": batch}
-                if self.model_name.startswith("text-embedding-3"):
+                if self.model_name.startswith(("text-embedding-3", "gemini-embedding", "models/gemini-embedding")):
                     body["dimensions"] = self.dimensions
                 payload = self._post_with_retry(client, path, body)
                 data_items = payload.get("data")
