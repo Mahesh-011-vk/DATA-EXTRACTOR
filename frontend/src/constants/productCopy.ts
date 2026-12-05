@@ -258,8 +258,8 @@ export function deriveSystemHealth(
 
   const mapSimple = (raw?: string, configured = true): HealthLabel => {
     if (!configured) return 'Not configured';
-    if (raw === 'ok') return 'Operational';
-    if (raw === 'degraded' || raw === 'dev_skip') return 'Degraded';
+    if (raw === 'ok' || raw === 'inline_serverless') return 'Operational';
+    if (raw === 'degraded' || raw === 'dev_skip' || raw === 'upload_guard_only') return 'Degraded';
     if (raw === 'skipped_in_test') return 'Not configured';
     if (!raw) return 'Unavailable';
     return 'Unavailable';
@@ -290,7 +290,12 @@ export function deriveSystemHealth(
     id: 'redis',
     label: 'Redis',
     status: mapSimple(c?.redis?.status),
-    detail: c?.redis?.status === 'ok' ? 'Background job broker and rate-limit cache ready.' : 'Redis connection unavailable.',
+    detail:
+      c?.redis?.status === 'ok'
+        ? 'Background job broker and rate-limit cache ready.'
+        : c?.redis?.status === 'inline_serverless'
+        ? 'Inline serverless mode active (in-process rate guard; no Redis broker needed).'
+        : 'Redis connection unavailable.',
   };
 
   const workerItem: HealthItemView = {
@@ -300,17 +305,22 @@ export function deriveSystemHealth(
     detail:
       c?.workers?.status === 'ok'
         ? `${c.workers.active_workers ?? 1} background worker(s) online.`
+        : c?.workers?.status === 'inline_serverless'
+        ? 'Inline request-scoped document indexing active.'
         : 'Workers not responding; queued uploads will resume once online.',
   };
 
-  const scannerConfigured = c?.malware_scanner?.status !== 'dev_skip';
+  const scannerStatusRaw = c?.malware_scanner?.status;
+  const scannerConfigured = scannerStatusRaw !== 'dev_skip' && scannerStatusRaw !== 'upload_guard_only';
   const scannerItem: HealthItemView = {
     id: 'scanner',
     label: 'Malware scanner',
-    status: scannerConfigured ? mapSimple(c?.malware_scanner?.status) : 'Degraded',
+    status: scannerConfigured ? mapSimple(scannerStatusRaw) : 'Degraded',
     detail:
-      c?.malware_scanner?.status === 'ok'
+      scannerStatusRaw === 'ok'
         ? 'ClamAV antivirus scanner active on every upload.'
+        : scannerStatusRaw === 'upload_guard_only'
+        ? 'Serverless magic-byte and size upload guard active (ClamAV disabled).'
         : scannerConfigured
         ? 'Scanner unreachable; new uploads are quarantined automatically.'
         : 'Malware scan bypass enabled in dev configuration.',
@@ -326,13 +336,14 @@ export function deriveSystemHealth(
     ? 'Degraded'
     : 'Unavailable';
 
+  const externalAiEnabled = Boolean(ai?.external_ai_enabled);
   const embItem: HealthItemView = {
     id: 'embedding',
     label: 'AI Indexing Service',
     status: embStatus,
     detail:
       embStatus === 'Operational'
-        ? `Local indexing model (${ai?.embedding_model || 'bge-m3'}) ready.`
+        ? `${externalAiEnabled ? 'Cloud' : 'Local'} indexing model (${ai?.embedding_model || 'bge-m3'}) ready.`
         : `Indexing model (${ai?.embedding_model || 'bge-m3'}) is ${embStatus.toLowerCase()}.`,
   };
 
@@ -351,7 +362,9 @@ export function deriveSystemHealth(
     status: llmStatus,
     detail:
       llmStatus === 'Operational'
-        ? `Local answer assistant (${ai?.chat_model || 'qwen3.5:4b'}) ready (external AI disabled).`
+        ? externalAiEnabled
+          ? `Cloud answer assistant (${ai?.chat_model}) ready.`
+          : `Local answer assistant (${ai?.chat_model || 'qwen3.5:4b'}) ready (external AI disabled).`
         : `Answer assistant (${ai?.chat_model || 'qwen3.5:4b'}) is ${llmStatus.toLowerCase()}.`,
   };
 

@@ -5,8 +5,14 @@ import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 
-import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+try:
+    import boto3
+    from botocore.exceptions import BotoCoreError, ClientError
+except ImportError:  # pragma: no cover - optional in serverless builds without S3
+    boto3 = None  # type: ignore[assignment]
+    BotoCoreError = ClientError = Exception  # type: ignore[misc,assignment]
+
+from sqlalchemy import text
 
 from app.core.config import Settings
 from app.core.exceptions import AppError, ValidationRejectedError
@@ -132,6 +138,8 @@ class S3CompatibleStorage(StorageBackend):
         secret_access_key: str | None = None,
         use_ssl: bool = True,
     ) -> None:
+        if boto3 is None:
+            raise RuntimeError("boto3 is required when STORAGE_BACKEND=s3.")
         self.bucket = bucket
         self.client = boto3.client(
             "s3",
@@ -185,6 +193,65 @@ class S3CompatibleStorage(StorageBackend):
             return {"status": "error", "backend": self.backend_name, "detail": exc.__class__.__name__}
 
 
+class PostgresBlobStorage(StorageBackend):
+    """Stores document bytes directly inside PostgreSQL for single-app serverless deploys."""
+
+    backend_name = "postgres"
+
+    def __init__(self, settings: Settings) -> None:
+        from app.db.session import get_session_factory
+
+        self._session_factory = get_session_factory(settings)
+
+    def put_bytes(self, storage_key: str, data: bytes) -> None:
+        from app.models.document import StoredBlob
+
+        validate_storage_key(storage_key)
+        with self._session_factory() as db:
+            existing = db.get(StoredBlob, storage_key)
+            if existing is None:
+                db.add(StoredBlob(storage_key=storage_key, content_bytes=data, size_bytes=len(data)))
+            else:
+                existing.content_bytes = data
+                existing.size_bytes = len(data)
+            db.commit()
+
+    def get_bytes(self, storage_key: str) -> bytes:
+        from app.models.document import StoredBlob
+
+        validate_storage_key(storage_key)
+        with self._session_factory() as db:
+            row = db.get(StoredBlob, storage_key)
+            if row is None:
+                raise AppError("storage_object_missing", "Stored document file could not be located.", status_code=404)
+            return bytes(row.content_bytes)
+
+    def delete(self, storage_key: str) -> None:
+        from app.models.document import StoredBlob
+
+        validate_storage_key(storage_key)
+        with self._session_factory() as db:
+            row = db.get(StoredBlob, storage_key)
+            if row is not None:
+                db.delete(row)
+                db.commit()
+
+    def exists(self, storage_key: str) -> bool:
+        from app.models.document import StoredBlob
+
+        validate_storage_key(storage_key)
+        with self._session_factory() as db:
+            return db.get(StoredBlob, storage_key) is not None
+
+    def health_check(self) -> dict[str, object]:
+        try:
+            with self._session_factory() as db:
+                db.execute(text("SELECT 1"))
+            return {"status": "ok", "backend": self.backend_name}
+        except Exception as exc:
+            return {"status": "error", "backend": self.backend_name, "detail": exc.__class__.__name__}
+
+
 def get_storage_backend(settings: Settings) -> StorageBackend:
     if settings.storage_backend == "s3":
         return S3CompatibleStorage(
@@ -195,4 +262,6 @@ def get_storage_backend(settings: Settings) -> StorageBackend:
             secret_access_key=settings.s3_secret_access_key,
             use_ssl=settings.s3_use_ssl,
         )
+    if settings.storage_backend == "postgres":
+        return PostgresBlobStorage(settings)
     return LocalPrivateStorage(settings.local_storage_root)

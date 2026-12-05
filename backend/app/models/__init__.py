@@ -18,6 +18,7 @@ from app.models.document import (
     DocumentMetadata,
     DocumentVersion,
     DuplicateCandidate,
+    StoredBlob,
 )
 from app.models.ingestion import DocumentChunk, EmbeddingRecord, IngestionJob
 
@@ -33,6 +34,7 @@ __all__ = [
     "DocumentMetadata",
     "DocumentVersion",
     "DuplicateCandidate",
+    "StoredBlob",
     "EmbeddingRecord",
     "Group",
     "GroupMembership",

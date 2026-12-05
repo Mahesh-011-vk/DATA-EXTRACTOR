@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-import redis
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+
+try:
+    import redis
+except ImportError:  # pragma: no cover - optional in serverless deployments without Redis
+    redis = None  # type: ignore[assignment]
 
 from app.api.deps import get_db_session, get_malware_scanner, get_settings_from_request, get_storage
 from app.db.session import check_database_health
 from app.models.ingestion import DocumentChunk, EmbeddingRecord
-from app.services.ai_providers import check_ollama_health, get_reranker_provider
+from app.services.ai_providers import check_ai_health, get_reranker_provider
 from app.services.malware import MalwareScanner
 from app.services.storage import StorageBackend
 
@@ -42,6 +46,10 @@ def readiness(
     redis_status: dict[str, object]
     if settings.app_env == "test":
         redis_status = {"status": "skipped_in_test"}
+    elif settings.serverless_sync_ingestion:
+        redis_status = {"status": "inline_serverless", "mode": "serverless_inline"}
+    elif redis is None:
+        redis_status = {"status": "unavailable", "detail": "redis_package_not_installed"}
     else:
         try:
             client = redis.Redis.from_url(settings.redis_url, socket_connect_timeout=1.0, socket_timeout=1.0)
@@ -51,6 +59,8 @@ def readiness(
 
     if settings.app_env == "test":
         worker_status: dict[str, object] = {"status": "skipped_in_test", "active_workers": 0}
+    elif settings.serverless_sync_ingestion:
+        worker_status = {"status": "inline_serverless", "active_workers": 1, "mode": "serverless_inline"}
     else:
         try:
             from app.workers.celery_app import celery_app
@@ -63,15 +73,18 @@ def readiness(
         except Exception as exc:
             worker_status = {"status": "unavailable", "active_workers": 0, "detail": exc.__class__.__name__}
 
-    if settings.malware_scan_policy == "dev_skip":
-        malware_status: dict[str, object] = {"status": "dev_skip", "policy": settings.malware_scan_policy}
+    if settings.malware_scan_policy in {"dev_skip", "upload_guard_only"}:
+        malware_status: dict[str, object] = {
+            "status": settings.malware_scan_policy,
+            "policy": settings.malware_scan_policy,
+        }
     else:
         malware_status = {**scanner.ping(), "policy": settings.malware_scan_policy}
 
     if settings.app_env == "test":
         ai_runtime: dict[str, object] = {"status": "skipped_in_test"}
     else:
-        ai_runtime = check_ollama_health(settings)
+        ai_runtime = check_ai_health(settings)
 
     reranker_status = get_reranker_provider(settings).status()
 
@@ -103,9 +116,17 @@ def readiness(
             "search_index": search_index_status,
             "ai_provider": {
                 "provider": settings.ai_provider,
-                "embedding_model": settings.ollama_embedding_model,
+                "embedding_model": (
+                    settings.external_embedding_model
+                    if settings.embedding_provider == "external_openai"
+                    else settings.ollama_embedding_model
+                ),
                 "embedding_dimensions": settings.embedding_dimensions,
-                "chat_model": settings.ollama_chat_model,
+                "chat_model": (
+                    settings.external_chat_model
+                    if settings.ai_provider == "external_openai"
+                    else settings.ollama_chat_model
+                ),
                 "external_ai_enabled": settings.allow_external_ai,
                 "rag_enabled": settings.rag_enabled,
                 "runtime": ai_runtime,

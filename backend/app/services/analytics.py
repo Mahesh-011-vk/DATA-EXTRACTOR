@@ -6,13 +6,55 @@ import re
 import threading
 from typing import Any
 
-import duckdb
-import pandas as pd
-import sqlglot
-from sqlglot import exp
-
 from app.core.config import Settings
-from app.core.exceptions import ValidationRejectedError
+from app.core.exceptions import AppError, ValidationRejectedError
+
+
+def _require_analytics_packages() -> tuple[Any, Any, Any, Any]:
+    try:
+        import duckdb
+        import pandas as pd
+        import sqlglot
+        from sqlglot import exp
+    except ImportError as exc:  # pragma: no cover - slim serverless RAG deploys omit heavy tabular libs
+        raise AppError(
+            "analytics_unavailable",
+            "Tabular SQL analytics requires duckdb, pandas, and sqlglot (disabled in slim serverless builds).",
+            status_code=501,
+        ) from exc
+    return duckdb, pd, sqlglot, exp
+
+
+def _disallowed_ast_types(exp: Any) -> tuple[type, ...]:
+    return tuple(
+        cls
+        for cls in (
+            getattr(exp, "Insert", None),
+            getattr(exp, "Update", None),
+            getattr(exp, "Delete", None),
+            getattr(exp, "Drop", None),
+            getattr(exp, "Create", None),
+            getattr(exp, "Alter", None),
+            getattr(exp, "Merge", None),
+            getattr(exp, "Copy", None),
+            getattr(exp, "Attach", None),
+            getattr(exp, "Detach", None),
+            getattr(exp, "Pragma", None),
+            getattr(exp, "Set", None),
+            getattr(exp, "Command", None),
+            getattr(exp, "Transaction", None),
+            getattr(exp, "Commit", None),
+            getattr(exp, "Rollback", None),
+            getattr(exp, "Into", None),
+            getattr(exp, "File", None),
+            getattr(exp, "ReadCSV", None),
+            getattr(exp, "GenerateSeries", None),
+            getattr(exp, "Unnest", None),
+            getattr(exp, "TableFromRows", None),
+            getattr(exp, "Values", None),
+        )
+        if cls is not None
+    )
 
 ALLOWED_SQL_FUNCTIONS = {
     "count",
@@ -51,37 +93,6 @@ ALLOWED_SQL_FUNCTIONS = {
     "quantile_cont",
 }
 
-_DISALLOWED_AST_TYPES = tuple(
-    cls
-    for cls in (
-        getattr(exp, "Insert", None),
-        getattr(exp, "Update", None),
-        getattr(exp, "Delete", None),
-        getattr(exp, "Drop", None),
-        getattr(exp, "Create", None),
-        getattr(exp, "Alter", None),
-        getattr(exp, "Merge", None),
-        getattr(exp, "Copy", None),
-        getattr(exp, "Attach", None),
-        getattr(exp, "Detach", None),
-        getattr(exp, "Pragma", None),
-        getattr(exp, "Set", None),
-        getattr(exp, "Command", None),
-        getattr(exp, "Transaction", None),
-        getattr(exp, "Commit", None),
-        getattr(exp, "Rollback", None),
-        getattr(exp, "Into", None),
-        getattr(exp, "File", None),
-        getattr(exp, "ReadCSV", None),
-        getattr(exp, "GenerateSeries", None),
-        getattr(exp, "Unnest", None),
-        getattr(exp, "TableFromRows", None),
-        getattr(exp, "Values", None),
-    )
-    if cls is not None
-)
-
-
 def validate_and_rewrite_readonly_sql(sql_query: str, max_rows: int = 200) -> str:
     """
     Validate SQL via sqlglot AST:
@@ -91,6 +102,8 @@ def validate_and_rewrite_readonly_sql(sql_query: str, max_rows: int = 200) -> st
     - Allowlisted scalar/aggregate SQL functions only (blocks file/network/system functions)
     - Enforces LIMIT <= max_rows
     """
+    _, _, sqlglot, exp = _require_analytics_packages()
+    disallowed_ast_types = _disallowed_ast_types(exp)
     cleaned = sql_query.strip().rstrip(";").strip()
     if not cleaned:
         raise ValidationRejectedError("SQL query cannot be empty.", code="invalid_sql", status_code=400)
@@ -109,7 +122,7 @@ def validate_and_rewrite_readonly_sql(sql_query: str, max_rows: int = 200) -> st
     if not isinstance(root, (exp.Select, exp.Union)):
         raise ValidationRejectedError("Only read-only SELECT queries are allowed.", code="unsafe_sql_rejected", status_code=400)
 
-    if _DISALLOWED_AST_TYPES and any(isinstance(node, _DISALLOWED_AST_TYPES) for node in root.walk()):
+    if disallowed_ast_types and any(isinstance(node, disallowed_ast_types) for node in root.walk()):
         raise ValidationRejectedError("Disallowed SQL operation detected.", code="unsafe_sql_rejected", status_code=400)
 
     cte_names: set[str] = set()
@@ -164,11 +177,12 @@ def validate_and_rewrite_readonly_sql(sql_query: str, max_rows: int = 200) -> st
 
 
 def run_sandboxed_duckdb_query(
-    frame: pd.DataFrame,
+    frame: Any,
     sql_query: str,
     settings: Settings,
 ) -> dict[str, Any]:
     """Execute an AST-validated read-only SQL query against an isolated in-memory DuckDB instance."""
+    duckdb, _, _, _ = _require_analytics_packages()
     safe_sql = validate_and_rewrite_readonly_sql(sql_query, max_rows=settings.analyze_duckdb_max_result_rows)
     conn = duckdb.connect(database=":memory:")
     timer: threading.Timer | None = None
@@ -229,7 +243,8 @@ def _serialize_scalar(value: Any) -> Any:
     return str(value)
 
 
-def _coerce_numeric_series(series: pd.Series) -> pd.Series | None:
+def _coerce_numeric_series(series: Any) -> Any:
+    _, pd, _, _ = _require_analytics_packages()
     if pd.api.types.is_numeric_dtype(series):
         return pd.to_numeric(series, errors="coerce")
     if series.dtype == object or pd.api.types.is_string_dtype(series):
@@ -241,7 +256,7 @@ def _coerce_numeric_series(series: pd.Series) -> pd.Series | None:
     return None
 
 
-def compute_deterministic_profile(frame: pd.DataFrame) -> dict[str, Any]:
+def compute_deterministic_profile(frame: Any) -> dict[str, Any]:
     """Compute deterministic summary metrics using Pandas without LLM code execution."""
     numeric_summary: dict[str, dict[str, float | int]] = {}
     categorical_summary: dict[str, dict[str, Any]] = {}
@@ -276,7 +291,7 @@ def compute_deterministic_profile(frame: pd.DataFrame) -> dict[str, Any]:
     }
 
 
-def _build_question_answer(frame: pd.DataFrame, profile: dict[str, Any], question: str) -> str:
+def _build_question_answer(frame: Any, profile: dict[str, Any], question: str) -> str:
     q = question.strip().lower()
     lines = [
         f"Dataset contains {profile['row_count']} rows and {profile['column_count']} columns ({', '.join(profile['columns'])})."
@@ -320,6 +335,7 @@ def analyze_tabular_bytes(
     sql_query: str | None = None,
 ) -> dict[str, Any]:
     """Load validated CSV/XLSX bytes and execute deterministic Pandas + optional DuckDB SQL analysis."""
+    _, pd, _, _ = _require_analytics_packages()
     if ext == ".csv":
         frame = pd.read_csv(io.BytesIO(raw), nrows=settings.analyze_max_rows)
     elif ext == ".xlsx":

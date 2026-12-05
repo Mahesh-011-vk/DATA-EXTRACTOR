@@ -1,0 +1,24 @@
+[project]
+name = "data-extractor-ai-vercel"
+version = "2.0.0"
+description = "Unified Vercel single-app deployment (FastAPI RAG backend + Vite SPA frontend)"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "alembic>=1.14,<2.0",
+  "argon2-cffi>=23.1,<26.0",
+  "defusedxml>=0.7.1,<0.8",
+  "fastapi>=0.115,<1.0",
+  "filetype>=1.2.0,<2.0",
+  "httpx>=0.28,<1.0",
+  "openpyxl>=3.1,<4.0",
+  "pgvector>=0.3.6,<1.0",
+  "pillow>=11.0,<13.0",
+  "psycopg[binary]>=3.2,<4.0",
+  "pydantic>=2.10,<3.0",
+  "pydantic-settings>=2.6,<3.0",
+  "pymupdf>=1.25,<2.0",
+  "python-docx>=1.1,<2.0",
+  "python-multipart>=0.0.20,<1.0",
+  "sqlalchemy>=2.0.36,<3.0",
+  "structlog>=24.4,<26.0",
+]

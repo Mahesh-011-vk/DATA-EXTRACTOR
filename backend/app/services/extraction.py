@@ -9,15 +9,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import pandas as pd
 import pymupdf
-import pytesseract
 from docx import Document as DocxDocument
 from docx.oxml.table import CT_Tbl
 from docx.oxml.text.paragraph import CT_P
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 from PIL import Image
+
+try:
+    import pytesseract
+except ImportError:  # pragma: no cover - optional when OCR omitted in serverless deploys
+    pytesseract = None  # type: ignore[assignment]
 
 from app.core.config import Settings
 from app.core.exceptions import ValidationRejectedError
@@ -94,22 +97,32 @@ def _rows_to_markdown_table(rows: list[list[str]]) -> tuple[str, list[str]]:
     return "\n".join(lines), headers
 
 
-def _extract_dataframe_segments(
-    frame: pd.DataFrame,
+def _decode_csv_rows(raw_bytes: bytes) -> list[list[str]]:
+    try:
+        decoded = raw_bytes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        decoded = raw_bytes.decode("latin-1", errors="replace")
+    return list(csv.reader(io.StringIO(decoded, newline="")))
+
+
+def _rows_to_csv_text(rows: list[list[str]]) -> str:
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="\n").writerows(rows)
+    return buf.getvalue()
+
+
+def _extract_table_segments(
+    rows: list[list[str]],
     *,
     sheet_name: str | None,
     char_offset: int,
 ) -> tuple[list[StructuredSegment], int]:
-    headers = [str(col).replace("|", "/").strip() for col in frame.columns]
-    if not headers:
+    if not rows:
         return [], char_offset
-    md_rows: list[list[str]] = [headers]
-    for _, row in frame.iterrows():
-        md_rows.append([str(val) for val in row.tolist()])
-    md_table, clean_headers = _rows_to_markdown_table(md_rows)
+    md_table, clean_headers = _rows_to_markdown_table(rows)
     if not md_table:
         return [], char_offset
-    row_count = max(len(frame), 1)
+    row_count = max(len(rows) - 1, 1)
     seg = StructuredSegment(
         content=md_table,
         element_type="spreadsheet_rows",
@@ -244,11 +257,18 @@ def extract_structured_segments(
                                 cursor += len(btext) + 2
                         segments.extend(page_table_segments)
                     else:
-                        pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
-                        with Image.open(io.BytesIO(pix.tobytes("png"))) as image:
-                            ocr_text = pytesseract.image_to_string(
-                                image, timeout=settings.extraction_timeout_seconds
-                            ).strip()
+                        if pytesseract is None:
+                            ocr_text = ""
+                        else:
+                            pix = page.get_pixmap(matrix=pymupdf.Matrix(2, 2), alpha=False)
+                            with Image.open(io.BytesIO(pix.tobytes("png"))) as image:
+                                tesseract_not_found = getattr(pytesseract, "TesseractNotFoundError", RuntimeError)
+                                try:
+                                    ocr_text = pytesseract.image_to_string(
+                                        image, timeout=settings.extraction_timeout_seconds
+                                    ).strip()
+                                except tesseract_not_found:
+                                    ocr_text = ""
                         if ocr_text:
                             ocr_pages += 1
                             page_texts.append(ocr_text)
@@ -383,10 +403,24 @@ def extract_structured_segments(
             )
 
         if suffix in {".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff"}:
+            if pytesseract is None:
+                raise ValidationRejectedError(
+                    "Image OCR requires Tesseract (unavailable in serverless mode). Upload PDF, DOCX, TXT, CSV, or XLSX files.",
+                    code="ocr_unavailable",
+                    status_code=422,
+                )
+            tesseract_not_found = getattr(pytesseract, "TesseractNotFoundError", RuntimeError)
             with Image.open(tmp_path) as image:
-                ocr_text = pytesseract.image_to_string(
-                    image, timeout=settings.extraction_timeout_seconds
-                ).strip()
+                try:
+                    ocr_text = pytesseract.image_to_string(
+                        image, timeout=settings.extraction_timeout_seconds
+                    ).strip()
+                except tesseract_not_found as exc:
+                    raise ValidationRejectedError(
+                        "Image OCR requires Tesseract binary on the host.",
+                        code="ocr_unavailable",
+                        status_code=422,
+                    ) from exc
             segs = (
                 [
                     StructuredSegment(
@@ -409,28 +443,40 @@ def extract_structured_segments(
             )
 
         if suffix == ".csv":
-            frame = pd.read_csv(tmp_path, dtype=str, keep_default_na=False)
-            csv_text = frame.to_csv(index=False)
-            segs, _ = _extract_dataframe_segments(frame, sheet_name=None, char_offset=0)
+            rows = _decode_csv_rows(tmp_path.read_bytes())
+            csv_text = _rows_to_csv_text(rows)
+            segs, _ = _extract_table_segments(rows, sheet_name=None, char_offset=0)
             return ExtractedDocumentResult(
                 text=csv_text,
-                method="Pandas CSV parser",
+                method="CSV parser",
                 page_count=None,
                 segments=segs,
             )
 
         if suffix == ".xlsx":
-            sheets = pd.read_excel(tmp_path, sheet_name=None, dtype=str, keep_default_na=False)
-            chunks = [f"Sheet: {sheet_name}\n{frame.to_csv(index=False)}" for sheet_name, frame in sheets.items()]
-            all_segs: list[StructuredSegment] = []
-            offset = 0
-            for sheet_name, frame in sheets.items():
-                segs, offset = _extract_dataframe_segments(frame, sheet_name=str(sheet_name), char_offset=offset)
-                all_segs.extend(segs)
+            from openpyxl import load_workbook
+
+            wb = load_workbook(tmp_path, read_only=True, data_only=True)
+            try:
+                sheet_names = list(wb.sheetnames)
+                chunks: list[str] = []
+                all_segs: list[StructuredSegment] = []
+                offset = 0
+                for sheet_name in sheet_names:
+                    ws = wb[sheet_name]
+                    rows = [
+                        [("" if cell is None else str(cell)) for cell in row]
+                        for row in ws.iter_rows(values_only=True)
+                    ]
+                    chunks.append(f"Sheet: {sheet_name}\n{_rows_to_csv_text(rows)}")
+                    segs, offset = _extract_table_segments(rows, sheet_name=str(sheet_name), char_offset=offset)
+                    all_segs.extend(segs)
+            finally:
+                wb.close()
             return ExtractedDocumentResult(
                 text="\n\n".join(chunks),
-                method="Pandas Excel parser",
-                page_count=len(sheets),
+                method="OpenPyXL Excel parser",
+                page_count=len(sheet_names),
                 segments=all_segs,
             )
 

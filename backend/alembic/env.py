@@ -14,13 +14,18 @@ import app.models  # noqa: F401  # ensure all models register on Base.metadata
 config = context.config
 
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
 
 
 def get_database_url() -> str:
-    raw_url = os.getenv("DATABASE_URL") or config.get_main_option("sqlalchemy.url") or get_settings().database_url
+    raw_url = (
+        os.getenv("DATABASE_URL_UNPOOLED")
+        or os.getenv("DATABASE_URL")
+        or config.get_main_option("sqlalchemy.url")
+        or get_settings().database_url
+    )
     return normalize_database_url(raw_url)
 
 

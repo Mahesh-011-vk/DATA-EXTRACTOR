@@ -293,15 +293,34 @@ def ingest_uploaded_document(
     )
 
     if queued_job is not None and settings.app_env != "test":
-        enqueue_ingestion_job(db, queued_job, settings)
+        enqueue_ingestion_job(db, queued_job, settings, storage=storage)
 
     return doc, version, fields
 
 
-def enqueue_ingestion_job(db: Session, job: IngestionJob, settings: Settings) -> IngestionJob:
-    """Dispatch committed IngestionJob to Celery without leaking internal broker errors."""
+def enqueue_ingestion_job(
+    db: Session,
+    job: IngestionJob,
+    settings: Settings,
+    storage: StorageBackend | None = None,
+) -> IngestionJob:
+    """Dispatch committed IngestionJob to Celery, or execute inline when serverless sync mode is enabled."""
     if not settings.rag_enabled:
         return job
+    if settings.serverless_sync_ingestion or settings.celery_task_always_eager:
+        from app.services.indexing import run_ingestion_job
+        from app.services.storage import get_storage_backend
+
+        active_storage = storage or get_storage_backend(settings)
+        try:
+            return run_ingestion_job(db, job_id=job.id, settings=settings, storage=active_storage)
+        except Exception as exc:
+            refreshed = db.get(IngestionJob, job.id)
+            if refreshed is not None:
+                return refreshed
+            job.error_category = exc.__class__.__name__
+            job.error_detail = "Inline ingestion execution failed."
+            return job
     try:
         from app.workers.ingestion_tasks import ingest_document_version_task
 

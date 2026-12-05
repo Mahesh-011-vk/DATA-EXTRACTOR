@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Generator
 from functools import lru_cache
+import os
 
 from sqlalchemy import Engine, create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from app.core.config import Settings, get_settings
 
@@ -29,13 +31,22 @@ def normalize_database_url(database_url: str) -> str:
 def build_engine(database_url: str, echo: bool = False) -> Engine:
     normalized_url = normalize_database_url(database_url)
     connect_args: dict[str, object] = {}
+    engine_kwargs: dict[str, object] = {}
     if normalized_url.startswith("sqlite"):
         connect_args["check_same_thread"] = False
+    elif normalized_url.startswith("postgresql+psycopg") and (
+        "-pooler." in normalized_url or os.getenv("VERCEL")
+    ):
+        # Neon PgBouncer transaction pooling rejects auto-prepared psycopg3 statements.
+        connect_args["prepare_threshold"] = None
+        if os.getenv("VERCEL"):
+            engine_kwargs["poolclass"] = NullPool
     engine = create_engine(
         normalized_url,
         echo=echo,
         pool_pre_ping=True,
         connect_args=connect_args,
+        **engine_kwargs,
     )
     if normalized_url.startswith("sqlite"):
         _configure_sqlite_pragmas(engine)

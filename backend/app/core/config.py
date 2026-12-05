@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from pathlib import Path
 import re
 from typing import Literal
@@ -59,9 +60,10 @@ class Settings(BaseSettings):
     db_echo: bool = False
     redis_url: str = "redis://127.0.0.1:6379/0"
     celery_task_always_eager: bool = False
+    serverless_sync_ingestion: bool = False
 
     # Storage
-    storage_backend: Literal["local", "s3"] = "local"
+    storage_backend: Literal["local", "s3", "postgres"] = "local"
     local_storage_root: Path = Path("data/private_storage")
     upload_dir: Path = Path("data/uploads")
     s3_endpoint_url: str | None = None
@@ -90,7 +92,9 @@ class Settings(BaseSettings):
     analyze_duckdb_max_result_rows: int = Field(default=200, ge=1, le=1000)
 
     # Malware scanning
-    malware_scan_policy: Literal["quarantine_if_unavailable", "clamav", "dev_skip"] = "quarantine_if_unavailable"
+    malware_scan_policy: Literal[
+        "quarantine_if_unavailable", "clamav", "dev_skip", "upload_guard_only"
+    ] = "quarantine_if_unavailable"
     clamav_host: str = "127.0.0.1"
     clamav_port: int = Field(default=3310, ge=1, le=65535)
     clamav_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
@@ -100,7 +104,7 @@ class Settings(BaseSettings):
         default="ollama",
         validation_alias=AliasChoices("AI_PROVIDER", "LLM_PROVIDER"),
     )
-    embedding_provider: Literal["ollama", "none"] = "ollama"
+    embedding_provider: Literal["ollama", "none", "external_openai"] = "ollama"
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_embedding_model: str = Field(
         default="bge-m3",
@@ -118,6 +122,10 @@ class Settings(BaseSettings):
     allow_external_ai: bool = False
     external_ai_base_url: str | None = None
     external_ai_api_key: str | None = None
+    external_embedding_model: str = "Qwen/Qwen3-Embedding-0.6B"
+    external_chat_model: str = "qwen/qwen3-8b"
+    neon_ai_gateway_base_url: str | None = None
+    neon_ai_gateway_token: str | None = None
 
     # RAG Ingestion, Retrieval & Reranking
     rag_enabled: bool = True
@@ -151,7 +159,14 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> list[str]:
-        return [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        origins = [item.strip() for item in self.cors_origins.split(",") if item.strip()]
+        for env_key in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+            host = (os.getenv(env_key) or "").strip().removeprefix("https://").removeprefix("http://").strip("/")
+            if host:
+                origin = f"https://{host}"
+                if origin not in origins:
+                    origins.append(origin)
+        return origins
 
     @property
     def max_file_bytes(self) -> int:
@@ -173,7 +188,9 @@ class Settings(BaseSettings):
             if not self.session_cookie_secure:
                 raise ValueError("SESSION_COOKIE_SECURE must be true in staging/production.")
 
-        if self.ai_provider == "external_openai" and not self.allow_external_ai:
+        if (
+            self.ai_provider == "external_openai" or self.embedding_provider == "external_openai"
+        ) and not self.allow_external_ai:
             raise ValueError("External AI provider selected while ALLOW_EXTERNAL_AI=false.")
 
         if self.ai_provider == "ollama" and not self.allow_external_ai:

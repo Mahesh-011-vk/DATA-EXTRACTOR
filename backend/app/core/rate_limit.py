@@ -4,7 +4,12 @@ import threading
 import time
 from collections import defaultdict, deque
 
-import redis
+from typing import Any
+
+try:
+    import redis
+except ImportError:  # pragma: no cover - optional in serverless deployments without Redis
+    redis = None  # type: ignore[assignment]
 
 from app.core.config import Settings
 from app.core.exceptions import RateLimitExceededError
@@ -16,8 +21,8 @@ class SlidingWindowRateLimiter:
     def __init__(self, redis_url: str | None = None) -> None:
         self._lock = threading.Lock()
         self._buckets: dict[str, deque[float]] = defaultdict(deque)
-        self._redis: redis.Redis | None = None
-        if redis_url:
+        self._redis: Any = None
+        if redis_url and redis is not None:
             try:
                 self._redis = redis.Redis.from_url(
                     redis_url,
