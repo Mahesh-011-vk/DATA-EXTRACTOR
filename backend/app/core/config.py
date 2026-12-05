@@ -206,6 +206,12 @@ class Settings(BaseSettings):
         ) and not self.allow_external_ai:
             raise ValueError("External AI provider selected while ALLOW_EXTERNAL_AI=false.")
 
+        if self.external_ai_base_url and "generativelanguage.googleapis.com" in self.external_ai_base_url.lower():
+            if "external_embedding_model" not in self.model_fields_set:
+                self.external_embedding_model = "gemini-embedding-001"
+            if "external_chat_model" not in self.model_fields_set:
+                self.external_chat_model = "gemini-2.5-flash"
+
         if self.ai_provider == "ollama" and not self.allow_external_ai:
             parsed = urlparse(self.ollama_base_url)
             host = (parsed.hostname or "").lower()
