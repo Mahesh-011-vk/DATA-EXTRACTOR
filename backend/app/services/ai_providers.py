@@ -637,7 +637,7 @@ def check_ai_health(settings: Settings) -> dict[str, object]:
             "embedding_model_installed": emb_ready,
             "chat_model": chat_model,
             "chat_model_installed": chat_ready,
-            "installed_models": sorted(m for m in models if m)[:50],
+            "installed_models": sorted(m for m in models if m),
         }
     except Exception as exc:
         return {
