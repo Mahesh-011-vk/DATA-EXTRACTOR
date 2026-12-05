@@ -2572,6 +2572,60 @@ button {
   cursor: not-allowed;
 }
 
+.auth-instant-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e2e6f0;
+}
+
+.auth-workspace-btn {
+  min-height: 44px;
+  border-radius: var(--radius-pill);
+  border: 1px solid #cfd4e2;
+  background: #f6f8fc;
+  color: var(--text-main);
+  font-size: 14px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.auth-workspace-btn:hover:not(:disabled) {
+  background: #ebeff8;
+}
+
+.auth-workspace-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.auth-workspace-hint {
+  margin: 0;
+  text-align: center;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* Responsive Breakpoints */
 @media (max-width: 1180px) {
   .quick-actions-grid {

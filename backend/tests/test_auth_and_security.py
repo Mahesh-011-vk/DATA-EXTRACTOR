@@ -174,3 +174,39 @@ def test_role_boundaries_for_auditor_and_dept_admin(test_env) -> None:
         ).status_code
         == 403
     )
+
+
+def test_instant_random_workspace_creation_and_tenant_isolation(test_env) -> None:
+    app, settings, _, _ = test_env
+
+    denied_client = TestClient(app)
+    assert denied_client.post("/api/v1/auth/workspace-access").status_code == 403
+    assert denied_client.get("/api/v1/health/live").json()["instant_workspace_enabled"] is False
+
+    settings.allow_instant_workspace = True
+    try:
+        assert denied_client.get("/api/v1/health/live").json()["instant_workspace_enabled"] is True
+
+        ws1_client = TestClient(app)
+        ws1_res = ws1_client.post("/api/v1/auth/workspace-access")
+        assert ws1_res.status_code == 200
+        ws1_data = ws1_res.json()
+        assert ws1_data["user"]["organization_name"].startswith("Workspace ")
+        ws1_csrf = ws1_data["csrf_token"]
+
+        upload = ws1_client.post(
+            "/api/v1/documents",
+            files={"file": ("ws1-secret.txt", b"Isolated workspace note", "text/plain")},
+            headers={"X-CSRF-Token": ws1_csrf},
+        )
+        assert upload.status_code == 201
+        ws1_doc_id = upload.json()["id"]
+
+        ws2_client = TestClient(app)
+        ws2_res = ws2_client.post("/api/v1/auth/workspace-access")
+        assert ws2_res.status_code == 200
+        assert ws2_res.json()["user"]["org_id"] != ws1_data["user"]["org_id"]
+        assert ws2_client.get("/api/v1/documents").json()["total"] == 0
+        assert ws2_client.get(f"/api/v1/documents/{ws1_doc_id}").status_code in {403, 404}
+    finally:
+        settings.allow_instant_workspace = False

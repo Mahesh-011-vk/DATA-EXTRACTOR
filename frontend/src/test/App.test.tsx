@@ -743,4 +743,53 @@ describe('Enterprise Document Intelligence UX', () => {
     expect(screen.getAllByText('Degraded').length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByText('Unavailable').length).toBeGreaterThanOrEqual(1);
   });
+
+  it('allows instant random workspace entry without email or password', async () => {
+    let authenticated = false;
+    const guestUser = {
+      ...ADMIN_USER,
+      id: 'ws-user-1',
+      org_id: 'ws-org-1',
+      email: 'guest-a1b2c3d4@workspace.local',
+      full_name: 'Workspace A1B2C3D4',
+      organization_name: 'Workspace A1B2C3D4',
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method || 'GET').toUpperCase();
+      if (url.endsWith('/api/v1/health/live')) {
+        return jsonResponse({ status: 'ok', instant_workspace_enabled: true });
+      }
+      if (url.endsWith('/api/v1/health/ready')) return jsonResponse(makeReadyPayload());
+      if (url.endsWith('/api/v1/auth/me')) {
+        return authenticated ? jsonResponse(guestUser) : jsonResponse({ detail: 'Not authenticated' }, 401);
+      }
+      if (url.endsWith('/api/v1/auth/workspace-access') && method === 'POST') {
+        authenticated = true;
+        return jsonResponse({ user: guestUser, csrf_token: 'csrf-ws-token' });
+      }
+      if (url.endsWith('/api/v1/documents/stats')) {
+        return jsonResponse({
+          total_accessible: 0,
+          indexed_count: 0,
+          processing_count: 0,
+          failed_count: 0,
+          quarantined_count: 0,
+          can_view_quarantined: true,
+        });
+      }
+      if (url.includes('/api/v1/documents')) return jsonResponse({ items: [], total: 0 });
+      if (url.endsWith('/api/v1/admin/departments')) return jsonResponse([{ id: 'dept-ws', name: 'General', code: 'GEN' }]);
+      if (url.endsWith('/api/v1/conversations')) return jsonResponse([]);
+      return jsonResponse({}, 200);
+    });
+
+    render(<App />);
+    const wsBtn = await screen.findByRole('button', { name: /Enter Random Workspace/i });
+    fireEvent.click(wsBtn);
+
+    expect(await screen.findByRole('heading', { name: /Welcome back, Workspace/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Workspace A1B2C3D4').length).toBeGreaterThanOrEqual(1);
+  });
 });

@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     account_lockout_threshold: int = Field(default=5, ge=2, le=50)
     account_lockout_minutes: int = Field(default=15, ge=1, le=1440)
     allow_anonymous_legacy_extract: bool = False
+    allow_instant_workspace: bool = False
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     trust_proxy_headers: bool = False
 

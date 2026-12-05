@@ -320,17 +320,28 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
-export async function checkApiHealth(): Promise<boolean> {
+export async function fetchHealthLive(): Promise<{
+  ok: boolean;
+  instantWorkspaceEnabled: boolean;
+}> {
   try {
     const res = await fetch(`${API_BASE}/api/v1/health/live`, { credentials: 'include' });
-    if (!res.ok) return false;
+    if (!res.ok) return { ok: false, instantWorkspaceEnabled: true };
     const ct = res.headers.get('content-type') || '';
-    if (!ct.toLowerCase().includes('application/json')) return false;
-    const data = (await res.json()) as { status?: string };
-    return data?.status === 'ok';
+    if (!ct.toLowerCase().includes('application/json')) return { ok: false, instantWorkspaceEnabled: true };
+    const data = (await res.json()) as { status?: string; instant_workspace_enabled?: boolean };
+    return {
+      ok: data?.status === 'ok',
+      instantWorkspaceEnabled: data?.instant_workspace_enabled !== false,
+    };
   } catch {
-    return false;
+    return { ok: false, instantWorkspaceEnabled: true };
   }
+}
+
+export async function checkApiHealth(): Promise<boolean> {
+  const res = await fetchHealthLive();
+  return res.ok;
 }
 
 export async function fetchSystemReadiness(): Promise<SystemReadiness | null> {
@@ -365,6 +376,14 @@ export async function loginWithPassword(
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email, password }),
+  });
+  setCsrfToken(res.csrf_token);
+  return res;
+}
+
+export async function enterRandomWorkspace(): Promise<{ user: UserProfile; csrf_token: string }> {
+  const res = await apiRequest<{ user: UserProfile; csrf_token: string }>('/api/v1/auth/workspace-access', {
+    method: 'POST',
   });
   setCsrfToken(res.csrf_token);
   return res;

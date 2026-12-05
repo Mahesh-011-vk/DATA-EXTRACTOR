@@ -20,9 +20,13 @@ router = APIRouter(prefix="/health", tags=["health"])
 
 
 @router.get("/live")
-def liveness(request: Request) -> dict[str, str]:
+def liveness(request: Request) -> dict[str, object]:
     settings = get_settings_from_request(request)
-    return {"status": "ok", "service": settings.app_name}
+    return {
+        "status": "ok",
+        "service": settings.app_name,
+        "instant_workspace_enabled": settings.allow_instant_workspace,
+    }
 
 
 @router.get("")

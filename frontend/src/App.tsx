@@ -15,6 +15,7 @@ import {
   Search,
   Settings,
   ShieldAlert,
+  Sparkles,
   UploadCloud,
   X,
 } from 'lucide-react';
@@ -26,10 +27,11 @@ import {
   DocumentStats,
   SystemReadiness,
   UserProfile,
-  checkApiHealth,
+  enterRandomWorkspace,
   fetchCurrentUser,
   fetchDocumentDetail,
   fetchDocumentStats,
+  fetchHealthLive,
   fetchSystemReadiness,
   listAccessibleDocuments,
   listConversations,
@@ -86,6 +88,7 @@ export default function App() {
   const statusRef = useRef<HTMLDivElement>(null);
 
   const [liveOnline, setLiveOnline] = useState(false);
+  const [instantWorkspaceEnabled, setInstantWorkspaceEnabled] = useState(true);
   const [readiness, setReadiness] = useState<SystemReadiness | null>(null);
   const [healthChecked, setHealthChecked] = useState(false);
   const [statusPopoverOpen, setStatusPopoverOpen] = useState(false);
@@ -129,8 +132,9 @@ export default function App() {
   }, []);
 
   const refreshSystemHealth = useCallback(async () => {
-    const [ok, rdy] = await Promise.all([checkApiHealth(), fetchSystemReadiness()]);
-    setLiveOnline(ok);
+    const [live, rdy] = await Promise.all([fetchHealthLive(), fetchSystemReadiness()]);
+    setLiveOnline(live.ok);
+    setInstantWorkspaceEnabled(live.instantWorkspaceEnabled);
     setReadiness(rdy);
     setHealthChecked(true);
   }, []);
@@ -244,7 +248,32 @@ export default function App() {
       await refreshSystemHealth();
       await loadWorkspaceData();
     } catch (err) {
-      setAuthError(err instanceof ApiError ? err.message : 'Unable to reach authentication server.');
+      if (err instanceof ApiError && err.status === 401) {
+        setAuthError(
+          `${err.message} Need instant access? Click Enter Random Workspace below.`,
+        );
+      } else {
+        setAuthError(err instanceof ApiError ? err.message : 'Unable to reach authentication server.');
+      }
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleRandomWorkspace = async () => {
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      const session = await enterRandomWorkspace();
+      setPassword('');
+      setUser(session.user);
+      setAuthStatus('authenticated');
+      setActiveNav('dashboard');
+      await refreshSystemHealth();
+      await loadWorkspaceData();
+      showToast(`Opened ${session.user.organization_name || 'Random Workspace'}`);
+    } catch (err) {
+      setAuthError(err instanceof ApiError ? err.message : 'Unable to create random workspace.');
     } finally {
       setAuthBusy(false);
     }
@@ -412,6 +441,30 @@ export default function App() {
             <span>{authBusy ? 'Signing In…' : 'Sign In'}</span>
           </button>
         </form>
+
+        {instantWorkspaceEnabled && (
+          <div className="auth-instant-box">
+            <div className="auth-divider" aria-hidden="true">
+              <span>or</span>
+            </div>
+            <button
+              type="button"
+              className="auth-workspace-btn"
+              disabled={authBusy}
+              onClick={handleRandomWorkspace}
+            >
+              {authBusy ? (
+                <LoaderCircle className="spin" size={16} aria-hidden="true" />
+              ) : (
+                <Sparkles size={15} aria-hidden="true" />
+              )}
+              <span>Enter Random Workspace</span>
+            </button>
+            <p className="auth-workspace-hint">
+              Instant isolated workspace — no email or password needed.
+            </p>
+          </div>
+        )}
       </main>
     );
   }

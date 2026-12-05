@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import secrets
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -18,7 +19,7 @@ from app.core.security import (
     utc_now,
     verify_password,
 )
-from app.models.auth import GroupMembership, PasswordResetToken, Role, User, UserSession
+from app.models.auth import Department, GroupMembership, Organization, PasswordResetToken, Role, RoleName, User, UserSession
 from app.repositories.document_repo import AuthContext
 from app.services.audit_service import record_audit_event
 
@@ -127,6 +128,77 @@ def authenticate_user(
         actor_user_id=user.id,
         outcome="success",
         ip_address=ip_address,
+        commit=True,
+    )
+    return user, raw_session_token, raw_csrf_token
+
+
+def create_instant_workspace_session(
+    db: Session,
+    settings: Settings,
+    rate_limiter: SlidingWindowRateLimiter,
+    *,
+    ip_address: str | None,
+    user_agent: str | None,
+) -> tuple[User, str, str]:
+    """Create a fresh, tenant-isolated random workspace and issue an authenticated session."""
+    if not settings.allow_instant_workspace:
+        raise AuthorizationDeniedError("Instant random workspace access is disabled.")
+
+    rate_limiter.check(
+        f"workspace:ip:{ip_address or 'unknown'}",
+        max_attempts=20,
+        window_seconds=300,
+    )
+
+    workspace_code = secrets.token_hex(4).upper()
+    slug = f"ws-{workspace_code.lower()}"
+    email = f"guest-{workspace_code.lower()}@workspace.local"
+
+    org = Organization(name=f"Workspace {workspace_code}", slug=slug)
+    db.add(org)
+    db.flush()
+
+    dept = Department(org_id=org.id, name="General Workspace", code="GEN")
+    db.add(dept)
+    db.flush()
+
+    role = get_role_by_name(db, RoleName.SYSTEM_ADMIN.value)
+    user = User(
+        org_id=org.id,
+        department_id=dept.id,
+        role_id=role.id,
+        email=email,
+        full_name=f"Workspace {workspace_code}",
+        password_hash=hash_password(secrets.token_urlsafe(32), min_length=settings.min_password_length),
+        last_login_at=utc_now(),
+    )
+    db.add(user)
+    db.flush()
+    user.role = role
+
+    raw_session_token = generate_opaque_token(32)
+    raw_csrf_token = generate_opaque_token(24)
+    session = UserSession(
+        user_id=user.id,
+        token_hash=hash_token(raw_session_token),
+        csrf_token_hash=hash_token(raw_csrf_token),
+        ip_address=ip_address,
+        user_agent=(user_agent or "")[:512] or None,
+        expires_at=expiry_from_now(settings.session_ttl_minutes),
+    )
+    db.add(session)
+    db.flush()
+    record_audit_event(
+        db,
+        event_type="auth.workspace.created",
+        resource_type="user_session",
+        resource_id=str(session.id),
+        org_id=org.id,
+        actor_user_id=user.id,
+        outcome="success",
+        ip_address=ip_address,
+        details={"workspace_slug": slug},
         commit=True,
     )
     return user, raw_session_token, raw_csrf_token

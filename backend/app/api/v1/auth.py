@@ -28,6 +28,7 @@ from app.services.audit_service import record_audit_event
 from app.services.auth_service import (
     authenticate_user,
     confirm_password_reset,
+    create_instant_workspace_session,
     create_password_reset_token,
     revoke_session,
 )
@@ -55,6 +56,37 @@ def _build_user_profile(db: Session, user: User, role_name: str) -> UserProfileR
     )
 
 
+def _set_auth_cookies(
+    response: Response,
+    *,
+    session_cookie_name: str,
+    csrf_cookie_name: str,
+    raw_session: str,
+    raw_csrf: str,
+    max_age: int,
+    secure: bool,
+    samesite: str,
+) -> None:
+    response.set_cookie(
+        key=session_cookie_name,
+        value=raw_session,
+        max_age=max_age,
+        httponly=True,
+        secure=secure,
+        samesite=samesite,  # type: ignore[arg-type]
+        path="/",
+    )
+    response.set_cookie(
+        key=csrf_cookie_name,
+        value=raw_csrf,
+        max_age=max_age,
+        httponly=False,
+        secure=secure,
+        samesite=samesite,  # type: ignore[arg-type]
+        path="/",
+    )
+
+
 @router.post("/login", response_model=AuthSessionResponse)
 def login(
     payload: LoginRequest,
@@ -73,24 +105,47 @@ def login(
         ip_address=get_client_ip(request),
         user_agent=request.headers.get("User-Agent"),
     )
-    max_age = settings.session_ttl_minutes * 60
-    response.set_cookie(
-        key=settings.session_cookie_name,
-        value=raw_session,
-        max_age=max_age,
-        httponly=True,
+    _set_auth_cookies(
+        response,
+        session_cookie_name=settings.session_cookie_name,
+        csrf_cookie_name=settings.csrf_cookie_name,
+        raw_session=raw_session,
+        raw_csrf=raw_csrf,
+        max_age=settings.session_ttl_minutes * 60,
         secure=settings.session_cookie_secure,
         samesite=settings.session_cookie_samesite,
-        path="/",
     )
-    response.set_cookie(
-        key=settings.csrf_cookie_name,
-        value=raw_csrf,
-        max_age=max_age,
-        httponly=False,
+    return AuthSessionResponse(
+        user=_build_user_profile(db, user, user.role.name),
+        csrf_token=raw_csrf,
+    )
+
+
+@router.post("/workspace-access", response_model=AuthSessionResponse)
+def workspace_access(
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db_session),
+    rate_limiter: SlidingWindowRateLimiter = Depends(get_limiter),
+) -> AuthSessionResponse:
+    """Provision an isolated random workspace and issue an authenticated session cookie."""
+    settings = get_settings_from_request(request)
+    user, raw_session, raw_csrf = create_instant_workspace_session(
+        db,
+        settings,
+        rate_limiter,
+        ip_address=get_client_ip(request),
+        user_agent=request.headers.get("User-Agent"),
+    )
+    _set_auth_cookies(
+        response,
+        session_cookie_name=settings.session_cookie_name,
+        csrf_cookie_name=settings.csrf_cookie_name,
+        raw_session=raw_session,
+        raw_csrf=raw_csrf,
+        max_age=settings.session_ttl_minutes * 60,
         secure=settings.session_cookie_secure,
         samesite=settings.session_cookie_samesite,
-        path="/",
     )
     return AuthSessionResponse(
         user=_build_user_profile(db, user, user.role.name),
