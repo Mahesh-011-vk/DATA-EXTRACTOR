@@ -120,17 +120,9 @@ def readiness(
             "search_index": search_index_status,
             "ai_provider": {
                 "provider": settings.ai_provider,
-                "embedding_model": (
-                    settings.external_embedding_model
-                    if settings.embedding_provider == "external_openai"
-                    else settings.ollama_embedding_model
-                ),
+                "embedding_model": settings.active_embedding_model,
                 "embedding_dimensions": settings.embedding_dimensions,
-                "chat_model": (
-                    settings.external_chat_model
-                    if settings.ai_provider == "external_openai"
-                    else settings.ollama_chat_model
-                ),
+                "chat_model": settings.active_chat_model,
                 "external_ai_enabled": settings.allow_external_ai,
                 "rag_enabled": settings.rag_enabled,
                 "runtime": ai_runtime,

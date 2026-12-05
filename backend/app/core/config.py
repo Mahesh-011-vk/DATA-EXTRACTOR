@@ -177,6 +177,18 @@ class Settings(BaseSettings):
     def is_production_like(self) -> bool:
         return self.app_env in {"staging", "production"}
 
+    @property
+    def active_embedding_model(self) -> str:
+        if self.embedding_provider == "external_openai":
+            return self.external_embedding_model
+        return self.ollama_embedding_model
+
+    @property
+    def active_chat_model(self) -> str:
+        if self.ai_provider == "external_openai":
+            return self.external_chat_model
+        return self.ollama_chat_model
+
     @model_validator(mode="after")
     def _enforce_security_invariants(self) -> "Settings":
         if self.is_production_like:

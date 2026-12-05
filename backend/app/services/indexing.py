@@ -44,7 +44,7 @@ def create_or_get_ingestion_job(
     if doc.status == "quarantined" or version.malware_scan_status != "clean":
         raise QuarantinedFileError("Quarantined or unverified documents cannot be indexed.")
 
-    model_name = settings.ollama_embedding_model
+    model_name = settings.active_embedding_model
     idempotency_key = (
         f"reindex:{version.id}:{model_name}:{uuid.uuid4().hex[:8]}"
         if force_reindex

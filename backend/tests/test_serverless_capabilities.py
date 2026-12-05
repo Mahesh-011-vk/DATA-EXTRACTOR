@@ -239,6 +239,112 @@ def test_external_ai_security_gate_and_openai_compatible_providers(monkeypatch: 
     assert captured_urls[0] == "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
 
 
+def test_external_embedding_model_used_in_semantic_retrieval(test_env) -> None:
+    import uuid
+
+    from app.models.document import Document, DocumentVersion
+    from app.repositories.document_repo import AuthContext
+    from app.services.ai_providers import EmbeddingBatchResult, EmbeddingProvider
+    from app.services.indexing import create_or_get_ingestion_job, run_ingestion_job
+    from app.services.retrieval import RetrievalFilters, execute_authorized_search
+    from app.services.storage import LocalPrivateStorage, build_storage_key
+
+    _, base_settings, session_factory, world = test_env
+    settings = base_settings.model_copy(
+        update={
+            "ai_provider": "external_openai",
+            "embedding_provider": "external_openai",
+            "allow_external_ai": True,
+            "external_ai_base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "external_ai_api_key": "tok_test_123456",
+            "external_embedding_model": "gemini-embedding-001",
+            "external_chat_model": "gemini-2.5-flash",
+        }
+    )
+    assert settings.active_embedding_model == "gemini-embedding-001"
+    assert settings.active_chat_model == "gemini-2.5-flash"
+
+    class _FakeGeminiEmb(EmbeddingProvider):
+        model_name = "gemini-embedding-001"
+        model_version = "v1"
+        dimensions = 1024
+
+        def embed_texts(self, texts: list[str]) -> EmbeddingBatchResult:
+            return EmbeddingBatchResult(
+                vectors=[[1.0] + [0.0] * 1023 for _ in texts],
+                model=self.model_name,
+                dimensions=self.dimensions,
+                latency_ms=1.0,
+            )
+
+    storage = LocalPrivateStorage(settings.local_storage_root)
+    with session_factory() as db:
+        doc = Document(
+            id=uuid.uuid4(),
+            org_id=world.org_a.id,
+            department_id=world.dept_eng.id,
+            owner_id=world.emp_eng_1.id,
+            title="Gemini Travel Policy",
+            original_filename="gemini-policy.txt",
+            classification_level="department",
+            status="active",
+        )
+        db.add(doc)
+        db.flush()
+        ver_id = uuid.uuid4()
+        key = build_storage_key(world.org_a.id, doc.id, ver_id)
+        payload = b"Domestic hotel cap is $245 per night."
+        storage.put_bytes(key, payload)
+        ver = DocumentVersion(
+            id=ver_id,
+            document_id=doc.id,
+            org_id=world.org_a.id,
+            version_number=1,
+            original_filename="gemini-policy.txt",
+            storage_key=key,
+            storage_backend="local",
+            detected_mime="text/plain",
+            file_ext=".txt",
+            size_bytes=len(payload),
+            sha256_hash="b" * 64,
+            malware_scan_status="clean",
+            processing_status="queued",
+            created_by=world.emp_eng_1.id,
+        )
+        db.add(ver)
+        db.flush()
+        doc.current_version_id = ver.id
+        job = create_or_get_ingestion_job(db, doc=doc, version=ver, settings=settings)
+        db.commit()
+
+        emb_provider = _FakeGeminiEmb()
+        result_job = run_ingestion_job(db, job_id=job.id, settings=settings, storage=storage, embedding_provider=emb_provider)
+        assert result_job.status == "indexed"
+
+        actor = AuthContext(
+            user_id=world.emp_eng_1.id,
+            org_id=world.org_a.id,
+            department_id=world.dept_eng.id,
+            role_id=world.emp_eng_1.role_id,
+            role_name="employee",
+            email=world.emp_eng_1.email,
+            full_name=world.emp_eng_1.full_name,
+            group_ids=[],
+        )
+        outcome = execute_authorized_search(
+            db,
+            actor=actor,
+            query="hotel cap",
+            mode="semantic",
+            settings=settings,
+            filters=RetrievalFilters(),
+            embedding_provider=emb_provider,
+        )
+        assert outcome.semantic_candidate_count == 1
+        assert len(outcome.chunks) == 1
+        assert "245" in outcome.chunks[0].content
+
+
 def test_vercel_entrypoint_imports_app_cleanly() -> None:
     root_dir = Path(__file__).resolve().parents[2]
     entry_path = root_dir / "api" / "index.py"

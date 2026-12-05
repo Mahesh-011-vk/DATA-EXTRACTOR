@@ -173,7 +173,7 @@ def semantic_retrieve(
     preds = _build_authorized_chunk_predicates(actor, filters)
     preds.extend(
         [
-            EmbeddingRecord.embedding_model == settings.ollama_embedding_model,
+            EmbeddingRecord.embedding_model == settings.active_embedding_model,
             EmbeddingRecord.dimensions == settings.embedding_dimensions,
         ]
     )
