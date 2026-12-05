@@ -86,3 +86,61 @@ docker compose exec -T postgres pg_dump -U extractor -Fc data_extractor > backup
 # Restore to a fresh database
 docker compose exec -T postgres pg_restore -U extractor -d data_extractor --clean --if-exists < backup_YYYYMMDD.dump
 ```
+
+## 6. Single-VM Free Cloud Deployment (Oracle Cloud Always Free ARM64)
+
+Run the entire stack (`postgres` with `pgvector`, `redis`, multi-arch `clamav` via [backend/Dockerfile.clamav](../backend/Dockerfile.clamav), `ollama` pulling `bge-m3` + `qwen3.5:4b`, `backend`, `worker`, `frontend`, and automatic HTTPS via `caddy`) on an **Oracle Cloud Always Free `VM.Standard.A1.Flex`** (`2 OCPUs`, `12 GB RAM`, `100+ GB` Block Volume, Ubuntu 24.04 ARM64).
+
+1. **Oracle Cloud Console setup**:
+   - Launch an Ubuntu 24.04 `aarch64` (`VM.Standard.A1.Flex`) instance with **2 OCPUs**, **12 GB RAM**, and at least **50–100 GB** boot volume (200 GB max Always Free).
+   - Open inbound TCP ports **`80`** and **`443`** in your VCN Security List (`0.0.0.0/0`) and inside Ubuntu (`sudo ufw allow 80,443/tcp` or `iptables` if enabled by OCI image).
+2. **SSH into the VM and install Docker Engine + Compose**:
+
+```bash
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER
+newgrp docker
+```
+
+3. **Clone and configure environment variables** (never reuse example secrets in production):
+
+```bash
+git clone https://github.com/Mahesh-011-vk/DATA-EXTRACTOR.git
+cd DATA-EXTRACTOR
+```
+
+Create `.env` in the repository root (replace `<PUBLIC_DOMAIN>` with your domain or `<VM_PUBLIC_IP>.sslip.io` for automatic free Let's Encrypt HTTPS):
+
+```bash
+cat > .env <<EOF
+APP_ENV=production
+POSTGRES_USER=extractor
+POSTGRES_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+POSTGRES_DB=data_extractor
+SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
+SESSION_COOKIE_SECURE=true
+TRUST_PROXY_HEADERS=true
+PUBLIC_DOMAIN=<PUBLIC_DOMAIN>
+CORS_ORIGINS=https://<PUBLIC_DOMAIN>
+OLLAMA_BASE_URL=http://ollama:11434
+MALWARE_SCAN_POLICY=quarantine_if_unavailable
+BOOTSTRAP_ORG_NAME=Enterprise Org
+BOOTSTRAP_ORG_SLUG=enterprise
+BOOTSTRAP_ADMIN_EMAIL=you@example.com
+EOF
+```
+
+Optionally add your initial 12+ character `BOOTSTRAP_ADMIN_PASSWORD` temporarily (or create it interactively after startup with `docker compose exec -it backend python -m app.cli bootstrap-admin --email you@example.com`), then start everything with:
+
+```bash
+docker compose --profile full up -d --build
+```
+
+4. **Verify health once `clamav` signatures (~1–2 min) and `ollama-init` model pulls (`bge-m3` + `qwen3.5:4b`, ~4.5 GB) complete**:
+
+```bash
+docker compose ps
+curl -s https://<PUBLIC_DOMAIN>/api/v1/health/ready
+```
+
+Once `https://<PUBLIC_DOMAIN>` loads cleanly, you can either use `https://<PUBLIC_DOMAIN>` directly or point Vercel `vercel.json` `/api/(.*)` rewrites to `https://<PUBLIC_DOMAIN>/api/$1`.

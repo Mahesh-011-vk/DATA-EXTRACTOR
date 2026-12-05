@@ -1,0 +1,41 @@
+FROM debian:bookworm-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    clamav-daemon \
+    clamav-freshclam \
+    netcat-openbsd \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/clamav /var/tmp/clamav /run/clamav /var/log/clamav \
+    && chown -R clamav:clamav /var/lib/clamav /var/tmp/clamav /run/clamav /var/log/clamav
+
+RUN printf '%s\n' \
+    'DatabaseDirectory /var/lib/clamav' \
+    'TemporaryDirectory /var/tmp/clamav' \
+    'TCPSocket 3310' \
+    'TCPAddr 0.0.0.0' \
+    'Foreground yes' \
+    'LogTime yes' \
+    'MaxThreads 4' \
+    'MaxQueue 8' \
+    'StreamMaxLength 100M' \
+    'MaxFileSize 100M' \
+    'MaxScanSize 200M' \
+    'MaxRecursion 16' \
+    'MaxFiles 5000' \
+    'MaxScanTime 120000' \
+    'AlertExceedsMax yes' \
+    'EnableShutdownCommand no' \
+    'EnableReloadCommand no' \
+    > /etc/clamav/clamd.conf \
+    && printf '%s\n' \
+    'DatabaseDirectory /var/lib/clamav' \
+    'DatabaseMirror database.clamav.net' \
+    'Checks 12' \
+    'LogTime yes' \
+    > /etc/clamav/freshclam.conf
+
+USER clamav
+EXPOSE 3310
+
+CMD ["sh", "-c", "if [ ! -f /var/lib/clamav/daily.cvd ] && [ ! -f /var/lib/clamav/daily.cld ]; then freshclam --config-file=/etc/clamav/freshclam.conf --stdout; fi; freshclam --config-file=/etc/clamav/freshclam.conf -d && exec clamd --foreground --config-file=/etc/clamav/clamd.conf"]

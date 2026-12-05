@@ -31,19 +31,52 @@ services:
       retries: 10
 
   clamav:
-    image: clamav/clamav:stable
-    profiles: ["security"]
+    build:
+      context: ./backend
+      dockerfile: Dockerfile.clamav
+    profiles: ["security", "full"]
     restart: unless-stopped
     ports:
       - "127.0.0.1:3310:3310"
     volumes:
       - clamav_db:/var/lib/clamav
     healthcheck:
-      test: ["CMD", "clamdscan", "--ping"]
+      test: ["CMD-SHELL", "printf 'PING\\n' | nc -w 2 127.0.0.1 3310 | grep -q PONG"]
       interval: 15s
       timeout: 10s
       retries: 10
-      start_period: 90s
+      start_period: 180s
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ai", "full"]
+    restart: unless-stopped
+    environment:
+      OLLAMA_HOST: 0.0.0.0:11434
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  ollama-init:
+    image: ollama/ollama:latest
+    profiles: ["ai", "full"]
+    restart: "no"
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    entrypoint:
+      - sh
+      - -c
+      - ollama pull ${OLLAMA_EMBEDDING_MODEL:-bge-m3} && ollama pull ${OLLAMA_CHAT_MODEL:-qwen3.5:4b}
 
   backend:
     build:
@@ -67,23 +100,38 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       LOCAL_STORAGE_ROOT: /var/lib/data-extractor/storage
       UPLOAD_DIR: /var/lib/data-extractor/tmp
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_USE_SSL: ${S3_USE_SSL:-true}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080}
       ALLOW_ANONYMOUS_LEGACY_EXTRACT: ${ALLOW_ANONYMOUS_LEGACY_EXTRACT:-false}
       MALWARE_SCAN_POLICY: ${MALWARE_SCAN_POLICY:-quarantine_if_unavailable}
       CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       AI_PROVIDER: ${AI_PROVIDER:-ollama}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://127.0.0.1:11434}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
       OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-bge-m3}
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3.5:4b}
       ALLOW_EXTERNAL_AI: ${ALLOW_EXTERNAL_AI:-false}
       SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-false}
+      TRUST_PROXY_HEADERS: ${TRUST_PROXY_HEADERS:-false}
+      BOOTSTRAP_ORG_NAME: ${BOOTSTRAP_ORG_NAME:-Enterprise Org}
+      BOOTSTRAP_ORG_SLUG: ${BOOTSTRAP_ORG_SLUG:-enterprise}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - storage_data:/var/lib/data-extractor/storage
     command: >
-      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"
+      sh -c 'alembic upgrade head &&
+      if [ -n "$$BOOTSTRAP_ADMIN_EMAIL" ] && [ -n "$$BOOTSTRAP_ADMIN_PASSWORD" ]; then
+        python -m app.cli bootstrap-admin --org-name "$${BOOTSTRAP_ORG_NAME:-Enterprise Org}" --org-slug "$${BOOTSTRAP_ORG_SLUG:-enterprise}" --email "$$BOOTSTRAP_ADMIN_EMAIL" --password-env BOOTSTRAP_ADMIN_PASSWORD;
+      fi &&
+      exec uvicorn app.main:app --host 0.0.0.0 --port 8000'
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3)"]
       interval: 10s
@@ -114,11 +162,19 @@ services:
       STORAGE_BACKEND: ${STORAGE_BACKEND:-local}
       LOCAL_STORAGE_ROOT: /var/lib/data-extractor/storage
       UPLOAD_DIR: /var/lib/data-extractor/tmp
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      S3_USE_SSL: ${S3_USE_SSL:-true}
       MALWARE_SCAN_POLICY: ${MALWARE_SCAN_POLICY:-quarantine_if_unavailable}
       CLAMAV_HOST: ${CLAMAV_HOST:-clamav}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       AI_PROVIDER: ${AI_PROVIDER:-ollama}
-      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://127.0.0.1:11434}
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_EMBEDDING_MODEL: ${OLLAMA_EMBEDDING_MODEL:-bge-m3}
+      OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-qwen3.5:4b}
       ALLOW_EXTERNAL_AI: ${ALLOW_EXTERNAL_AI:-false}
     volumes:
       - storage_data:/var/lib/data-extractor/storage
@@ -131,14 +187,35 @@ services:
       args:
         VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
     restart: unless-stopped
+    environment:
+      BACKEND_INTERNAL_URL: ${BACKEND_INTERNAL_URL:-http://backend:8000}
+      PORT: "8080"
     depends_on:
       backend:
         condition: service_healthy
     ports:
-      - "127.0.0.1:8080:8080"
+      - "${FRONTEND_BIND_ADDR:-127.0.0.1}:${FRONTEND_PORT:-8080}:8080"
+
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["tls", "full"]
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_started
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+    command: ["caddy", "reverse-proxy", "--from", "${PUBLIC_DOMAIN:-localhost}", "--to", "http://frontend:8080"]
 
 volumes:
   postgres_data:
   redis_data:
   clamav_db:
+  ollama_data:
   storage_data:
+  caddy_data:
+  caddy_config:
