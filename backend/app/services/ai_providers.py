@@ -60,9 +60,9 @@ def _resolve_external_endpoint(settings: Settings) -> tuple[str, str]:
 
 def _openai_url_path(base_url: str, endpoint: str) -> str:
     clean_endpoint = endpoint.lstrip("/")
-    if urlparse(base_url).path.rstrip("/").endswith("/v1"):
-        return f"/{clean_endpoint}"
-    return f"/v1/{clean_endpoint}"
+    if not urlparse(base_url).path.rstrip("/"):
+        return f"/v1/{clean_endpoint}"
+    return f"/{clean_endpoint}"
 
 
 def _gateway_error_detail(resp: httpx.Response) -> str:

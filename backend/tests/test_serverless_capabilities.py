@@ -214,15 +214,20 @@ def test_external_ai_security_gate_and_openai_compatible_providers(monkeypatch: 
     with pytest.raises(ValidationRejectedError, match="dimension mismatch"):
         emb.embed_texts(["wrong dims"])
 
-    # Ensure Gemini OpenAI-compat embedding model forwards dimensions=1024 cleanly
+    # Ensure Gemini OpenAI-compat endpoint + dimensions=1024 resolves exact /v1beta/openai/embeddings path
     captured_bodies: list[dict[str, object]] = []
+    captured_urls: list[str] = []
 
     def _gemini_handler(request: httpx.Request) -> httpx.Response:
+        captured_urls.append(str(request.url))
         body = json.loads(request.content.decode("utf-8"))
         captured_bodies.append(body)
         return httpx.Response(200, json={"data": [{"index": 0, "embedding": [0.02] * 1024}]})
 
-    gemini_settings = _valid_prod_settings(external_embedding_model="gemini-embedding-001")
+    gemini_settings = _valid_prod_settings(
+        external_ai_base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        external_embedding_model="gemini-embedding-001",
+    )
     gemini_emb = OpenAICompatibleEmbeddingProvider(gemini_settings)
     monkeypatch.setattr(
         "app.services.ai_providers.httpx.Client",
@@ -231,6 +236,7 @@ def test_external_ai_security_gate_and_openai_compatible_providers(monkeypatch: 
     gemini_res = gemini_emb.embed_texts(["gemini dimension check"])
     assert len(gemini_res.vectors[0]) == 1024
     assert captured_bodies[0].get("dimensions") == 1024
+    assert captured_urls[0] == "https://generativelanguage.googleapis.com/v1beta/openai/embeddings"
 
 
 def test_vercel_entrypoint_imports_app_cleanly() -> None:
